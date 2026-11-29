@@ -328,7 +328,7 @@ function RoomWorkspace() {
             label={
               room.sandboxMode
                 ? callsLive
-                  ? 'Editor is local to this browser — your call is connected'
+                  ? 'Peer-to-peer room — your edits, chat and call reach the other browser'
                   : 'Local sandbox — engine unreachable'
                 : status === 'connected'
                   ? 'Connected to the interview engine'
@@ -518,25 +518,29 @@ function RoomWorkspace() {
           )}
         >
           {callsLive ? <Phone className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+          {/* One sentence per situation, and each one is true. "Editor is local"
+              was wrong in the commonest case: with Realtime up the document does
+              reach the other browser, just without a server holding it. */}
           <span>
             {callsLive ? (
               <>
-                <span className="font-semibold">Peer-to-peer room.</span> No engine holds a shared
-                document, so the two browsers agree between themselves over Supabase Realtime: the
-                call, the code you type and the chat all reach the other participant. Hosted
-                execution and the interviewer rubric stay local to each browser.
+                <span className="font-semibold">Peer-to-peer room.</span> No server holds the document,
+                so the two browsers agree directly over Supabase Realtime: the call, the code you type
+                and the chat reach the other participant. Hosted execution and the interviewer rubric
+                stay in your browser.
               </>
             ) : room.signalingMode === 'unavailable' ? (
               <>
-                <span className="font-semibold">Editor is local.</span> This deployment has no realtime
-                engine and no Supabase project configured, so no call can be signalled. Add
-                NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to enable calls.
+                <span className="font-semibold">This session is local.</span> The deployment has no
+                realtime engine and no Supabase project, so nothing can be signalled — no call, no peer
+                editing, no chat. The editor, AI and speech still work in this browser. Add
+                NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to connect two people.
               </>
             ) : (
               <>
-                <span className="font-semibold">Editor is local.</span> No realtime engine is reachable
-                from this deployment. The editor, problem pane, AI agents and speech run entirely in
-                this browser. Collaboration, chat and hosted execution are off.
+                <span className="font-semibold">Reconnecting…</span> The realtime connection dropped, so
+                the other participant cannot see your edits until it comes back. What you type is kept
+                in this browser in the meantime.
               </>
             )}
           </span>
