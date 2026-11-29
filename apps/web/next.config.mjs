@@ -2,7 +2,6 @@ import MonacoWebpackPlugin from 'monaco-editor-webpack-plugin';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parse as parseEnv } from 'dotenv';
 
 /**
  * The monorepo keeps one `.env.local` at the root, which the engine reads
@@ -10,9 +9,38 @@ import { parse as parseEnv } from 'dotenv';
  * without this the web app silently ran with no Supabase URL — auth and, more
  * recently, call signalling were dead in dev while the engine was fine.
  *
+ * No dotenv here on purpose: next.config.mjs is evaluated before Next's own
+ * dependency graph is guaranteed to be installed from this workspace, and
+ * importing a package that only the root declares breaks `vercel build`.
+ * The format we read is the one we write, so a few lines cover it.
+ *
  * Precedence mirrors the engine: a value already in `process.env` (Vercel,
  * Docker, the shell) wins, then the root file, then apps/web's own file.
  */
+function parseEnvFile(contents) {
+  const out = {};
+  for (const rawLine of contents.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq === -1) continue;
+    const key = line.slice(0, eq).trim().replace(/^export\s+/, '');
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    let value = line.slice(eq + 1).trim();
+    // Strip a trailing comment only when the value is not quoted.
+    const quote = value[0];
+    if (quote === '"' || quote === "'") {
+      const end = value.indexOf(quote, 1);
+      value = end === -1 ? value.slice(1) : value.slice(1, end);
+    } else {
+      const hash = value.indexOf(' #');
+      if (hash !== -1) value = value.slice(0, hash).trim();
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
 function loadRootEnv() {
   const candidates = [
     path.resolve(process.cwd(), '../../.env.local'),
@@ -20,8 +48,7 @@ function loadRootEnv() {
   ];
   for (const file of candidates) {
     if (!fs.existsSync(file)) continue;
-    const parsed = parseEnv(fs.readFileSync(file));
-    for (const [key, value] of Object.entries(parsed)) {
+    for (const [key, value] of Object.entries(parseEnvFile(fs.readFileSync(file, 'utf8')))) {
       if (process.env[key] === undefined) process.env[key] = value;
     }
   }
