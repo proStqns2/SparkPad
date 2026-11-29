@@ -60,8 +60,15 @@ COPY packages/shared-types ./packages/shared-types
 
 # The engine resolves `sparkpad-shared` through node_modules; recreate the
 # workspace symlink that `npm ci` would have created in a full install.
+#
+# The link lives in /app/node_modules and the target in /app/packages, so the
+# path is `../packages/shared-types` — one level up. (An earlier revision used
+# `../../`, which points outside /app entirely and resolves to nothing; the
+# engine then died on `ERR_MODULE_NOT_FOUND` at boot. The `test -d` below turns
+# that class of mistake into a build failure instead of a runtime one.)
 RUN mkdir -p node_modules \
- && ln -sfn ../../packages/shared-types node_modules/sparkpad-shared \
+ && ln -sfn ../packages/shared-types node_modules/sparkpad-shared \
+ && test -d node_modules/sparkpad-shared/ \
  && chown -R node:node /app
 
 # uid 1000 is the built-in `node` user.
