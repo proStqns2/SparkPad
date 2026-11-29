@@ -56,6 +56,63 @@ import { getLanguage } from 'sparkpad-shared/languages';
 
 import { Suspense } from 'react';
 
+/**
+ * What to say at the bottom of the room, if anything.
+ *
+ * One line, chosen from the actual state rather than a pile of independent
+ * conditions: the previous version rendered a "reconnecting" line underneath
+ * the peer-to-peer line on a cold load (signalling had not started yet, which
+ * is not the same as having dropped), and that read as a failure on a room that
+ * was working.
+ */
+function roomBanner(signalingMode, sandboxMode) {
+  return !sandboxMode
+  ? null
+  : signalingMode === 'connected'
+    ? {
+        tone: 'success',
+        icon: 'phone',
+        title: 'Peer-to-peer room.',
+        body: 'No server holds the document, so the two browsers agree directly over Supabase Realtime: the call, the code you type and the chat reach the other participant. Hosted execution and the interviewer rubric stay in your browser.',
+      }
+    : signalingMode === 'unavailable'
+      ? {
+          tone: 'warn',
+          icon: 'warn',
+          title: 'This session is local.',
+          body: 'The deployment has no realtime engine and no Supabase project, so nothing can be signalled — no call, no peer editing, no chat. The editor, AI and speech still work in this browser. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to connect two people.',
+        }
+      : signalingMode === 'connecting'
+        ? {
+            tone: 'warn',
+            icon: 'phone',
+            title: 'Connecting…',
+            body: 'Opening the realtime channel. Your call and your edits reach the other participant as soon as it is up.',
+          }
+        : signalingMode === 'off'
+          ? null
+          : {
+              tone: 'warn',
+              icon: 'warn',
+              title: 'Reconnecting…',
+              body: 'The realtime connection dropped, so the other participant cannot see your edits until it comes back. What you type is kept in this browser in the meantime.',
+            };
+}
+
+/**
+ * The header pill. Unlike the banner this always shows something — a room with
+ * no status at all is its own kind of confusing — but it never disagrees with
+ * the banner about what is happening.
+ */
+function headerStatus(signalingMode, sandboxMode, socketStatus) {
+  if (!sandboxMode) return socketStatus;
+  if (signalingMode === 'connected') return 'calls live';
+  if (signalingMode === 'connecting') return 'connecting';
+  if (signalingMode === 'unavailable') return 'local only';
+  if (signalingMode === 'off') return 'starting';
+  return 'sandbox';
+}
+
 export default function RoomPage() {
   return (
     <Suspense fallback={<BootLoading roomCode="" />}>
@@ -251,13 +308,23 @@ function RoomWorkspace() {
   // as one: a shared server document (`synced`), a document kept in agreement
   // between the two browsers over Realtime (`peer`), and a document that is not
   // leaving this tab at all (`offline`).
+  // `off` means the page has not started connecting yet (first paint), which is
+  // not the same as failed: showing "offline" there tells the user their typing
+  // is going nowhere before the attempt has even been made.
+  const signalingStarted =
+    room.signalingMode === 'connecting' || room.signalingMode === 'connected';
   const syncState = room.sandboxMode
     ? callsLive
       ? 'peer'
-      : 'offline'
+      : signalingStarted
+        ? 'pending'
+        : 'offline'
     : status === 'connected'
       ? 'synced'
       : 'pending';
+
+  const banner = roomBanner(room.signalingMode, room.sandboxMode);
+  const headerState = headerStatus(room.signalingMode, room.sandboxMode, status);
 
   return (
     <div
@@ -346,7 +413,7 @@ function RoomWorkspace() {
               )}
             >
               <Wifi className="h-2.5 w-2.5" />
-              {room.sandboxMode ? (callsLive ? 'calls live' : 'sandbox') : status}
+              {headerState}
             </span>
           </Tooltip>
 
@@ -507,42 +574,24 @@ function RoomWorkspace() {
         />
       </div>
 
-      {/* sandbox banner */}
-      {room.sandboxMode ? (
+      {/* One banner, derived above: never two stacked, never an error state on
+          a first paint that has not tried to connect yet. */}
+      {banner ? (
         <div
           className={cn(
             'flex items-start gap-2 border-t px-3 py-1.5 text-[10px] leading-relaxed',
-            callsLive
+            banner.tone === 'success'
               ? 'border-success/30 bg-success/10 text-success'
               : 'border-amber/30 bg-amber/10 text-amber',
           )}
         >
-          {callsLive ? <Phone className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
-          {/* One sentence per situation, and each one is true. "Editor is local"
-              was wrong in the commonest case: with Realtime up the document does
-              reach the other browser, just without a server holding it. */}
+          {banner.icon === 'phone' ? (
+            <Phone className="h-3 w-3 shrink-0" />
+          ) : (
+            <AlertTriangle className="h-3 w-3 shrink-0" />
+          )}
           <span>
-            {callsLive ? (
-              <>
-                <span className="font-semibold">Peer-to-peer room.</span> No server holds the document,
-                so the two browsers agree directly over Supabase Realtime: the call, the code you type
-                and the chat reach the other participant. Hosted execution and the interviewer rubric
-                stay in your browser.
-              </>
-            ) : room.signalingMode === 'unavailable' ? (
-              <>
-                <span className="font-semibold">This session is local.</span> The deployment has no
-                realtime engine and no Supabase project, so nothing can be signalled — no call, no peer
-                editing, no chat. The editor, AI and speech still work in this browser. Add
-                NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to connect two people.
-              </>
-            ) : (
-              <>
-                <span className="font-semibold">Reconnecting…</span> The realtime connection dropped, so
-                the other participant cannot see your edits until it comes back. What you type is kept
-                in this browser in the meantime.
-              </>
-            )}
+            <span className="font-semibold">{banner.title}</span> {banner.body}
           </span>
         </div>
       ) : null}
