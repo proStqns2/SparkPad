@@ -6,7 +6,7 @@
 // slow down) because the audit log is unavailable.
 // ─────────────────────────────────────────────────────────────────────────────
 import { createClient } from '@supabase/supabase-js';
-import config from '../config.js';
+import config from './config.js';
 
 const admin =
   config.supabase.url && config.supabase.serviceKey

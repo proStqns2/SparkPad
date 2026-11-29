@@ -46,6 +46,13 @@ function DashboardInner() {
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [created, setCreated] = useState(null);
+  /**
+   * What this deployment can actually do. A Vercel deployment is the Next app
+   * alone: rooms and AI work, realtime collaboration does not. Asking the server
+   * (rather than guessing from the hostname) keeps local dev, Docker and Vercel
+   * on one code path.
+   */
+  const [caps, setCaps] = useState(null);
   const [copied, setCopied] = useState('');
 
   const [form, setForm] = useState({
@@ -86,6 +93,23 @@ function DashboardInner() {
     loadHistory();
   }, [loadHistory]);
 
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .capabilities()
+      .then((data) => {
+        if (!cancelled) setCaps(data);
+      })
+      .catch(() => {
+        // An old engine has no /api/capabilities; assume it is a full engine,
+        // which is what it is.
+        if (!cancelled) setCaps({ realtime: true, collaboration: true, history: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const createRoom = async (event) => {
     event?.preventDefault?.();
     setCreating(true);
@@ -104,7 +128,13 @@ function DashboardInner() {
         role: 'interviewer',
         name: displayName,
       });
-      toast.success('Room created', `Share code ${data.roomCode} with your candidate.`);
+      const live = data.capabilities?.realtime !== false;
+      toast.success(
+        'Room created',
+        live
+          ? `Share code ${data.roomCode} with your candidate.`
+          : `Code ${data.roomCode} is ready. This deployment has no realtime engine, so the room opens in local sandbox mode.`,
+      );
       loadHistory();
     } catch (error) {
       toast.error('Could not create the room', error.message);

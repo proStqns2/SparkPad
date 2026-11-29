@@ -1,0 +1,37 @@
+{
+  "name": "@sparkpad/ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent layer, provider client and room tokens, shared by the engine and the Next app.",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./config": "./src/config.js",
+    "./analyze": "./src/analyze.js",
+    "./agents": "./src/agents.js",
+    "./provider": "./src/provider.js",
+    "./prompts": "./src/prompts.js",
+    "./tokens": "./src/tokens.js",
+    "./budget": "./src/budget.js",
+    "./sse": "./src/sse.js",
+    "./persistence": "./src/persistence.js",
+    "./audio": "./src/audio.js",
+    "./http": "./src/http.js",
+    "./rooms": "./src/rooms.js"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.4"
+  },
+  "peerDependencies": {
+    "express": ">=4"
+  },
+  "peerDependenciesMeta": {
+    "express": {
+      "optional": true
+    }
+  }
+}

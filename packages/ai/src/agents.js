@@ -6,7 +6,7 @@
 // shared guard rails — input size caps, per-room rate limits, redaction of the
 // interviewer's private scratchpad — so no individual agent can leak or loop.
 // ─────────────────────────────────────────────────────────────────────────────
-import config from '../config.js';
+import config from './config.js';
 import { analyzeCode } from './analyze.js';
 import { chat, stream, isConfigured, AiError } from './provider.js';
 import {

@@ -1,5 +1,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// server/ai/routes.js — HTTP surface for the AI layer.
+// packages/ai/src/http.js — the Express HTTP surface for the AI layer.
+//
+// Imported only by apps/api. The Next adapters in apps/web/src/app/api/ai/*
+// implement the same contract on top of the same modules — the wire format,
+// guard rails and error vocabulary live in this package, not in either server.
 //
 //   GET  /api/ai/status            capability probe (never needs a token)
 //   GET  /api/ai/agents            agent catalogue for the UI
@@ -13,41 +17,16 @@
 // without the room token — normal candidates do have that (it is their code).
 // ─────────────────────────────────────────────────────────────────────────────
 import express from 'express';
-import config from '../config.js';
-import { requireToken } from '../tokens.js';
+import config from './config.js';
+import { SSE_HEADERS, SSE_HEARTBEAT, pumpAgentStream, sseFrame } from './sse.js';
+import { consumeBudget, aiUsage } from './budget.js';
+import { requireToken } from './tokens.js';
 import { analyzeCode } from './analyze.js';
 import { AGENT_LIST, AGENTS, runAgentStream } from './agents.js';
 import { aiStatus, speak, AiError, isConfigured } from './provider.js';
 import { recordConversation, recordFeedback, recordSpeech, aiPersistenceEnabled } from './persistence.js';
 
 export const aiRouter = express.Router();
-
-// ── Per-room budget ─────────────────────────────────────────────────────────
-// A simple sliding window keyed by room code. In-process is fine: the engine is
-// the only writer, and a restart resetting the counter is acceptable.
-const usage = new Map();
-
-function consumeBudget(roomCode) {
-  const now = Date.now();
-  const windowMs = 60 * 60 * 1000;
-  const entry = usage.get(roomCode) || { hits: [] };
-  entry.hits = entry.hits.filter((timestamp) => now - timestamp < windowMs);
-  if (entry.hits.length >= config.ai.maxRequestsPerHour) {
-    usage.set(roomCode, entry);
-    return { ok: false, remaining: 0, resetAt: entry.hits[0] + windowMs };
-  }
-  entry.hits.push(now);
-  usage.set(roomCode, entry);
-  return { ok: true, remaining: config.ai.maxRequestsPerHour - entry.hits.length };
-}
-
-export function aiUsage(roomCode) {
-  const entry = usage.get(roomCode);
-  if (!entry) return { used: 0, limit: config.ai.maxRequestsPerHour };
-  const now = Date.now();
-  const used = entry.hits.filter((timestamp) => now - timestamp < 3_600_000).length;
-  return { used, limit: config.ai.maxRequestsPerHour };
-}
 
 // ── Capability probe ────────────────────────────────────────────────────────
 aiRouter.get('/status', (req, res) => {
@@ -108,16 +87,10 @@ aiRouter.post('/chat', requireToken(), async (req, res) => {
     });
   }
 
-  res.writeHead(200, {
-    'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-cache, no-transform',
-    connection: 'keep-alive',
-    // Proxies (nginx, the sandbox preview) must not buffer the stream.
-    'x-accel-buffering': 'no',
-  });
+  res.writeHead(200, SSE_HEADERS);
 
   const send = (payload) => {
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    res.write(sseFrame(payload));
   };
 
   const controller = new AbortController();
@@ -131,7 +104,7 @@ aiRouter.post('/chat', requireToken(), async (req, res) => {
   // is still thinking (first token can take several seconds).
   const heartbeat = setInterval(() => {
     try {
-      res.write(': keepalive\n\n');
+      res.write(SSE_HEARTBEAT);
     } catch {
       clearInterval(heartbeat);
     }
@@ -143,27 +116,25 @@ aiRouter.post('/chat', requireToken(), async (req, res) => {
 
   try {
     send({ type: 'start', agent: agentId, room: req.claims.room, remaining: budget.remaining });
-    for await (const event of runAgentStream({
-      agentId,
-      signal: controller.signal,
-      context: {
-        language,
-        entry,
-        source,
-        problem,
-        runs: Array.isArray(runs) ? runs.slice(0, 5) : [],
-        message,
-        hintLevel: Math.min(4, Math.max(1, Number(hintLevel) || 1)),
-        role: req.claims.role,
-      },
-    })) {
-      if (event.type === 'delta') answer += event.text || '';
-      if (event.type === 'meta' && event.model) model = event.model;
-      send(event);
-    }
-  } catch (error) {
-    const message2 = error instanceof AiError ? error.message : 'The agent failed to respond.';
-    send({ type: 'error', message: message2, code: error.code || 'ai_error' });
+    const result = await pumpAgentStream(
+      runAgentStream({
+        agentId,
+        signal: controller.signal,
+        context: {
+          language,
+          entry,
+          source,
+          problem,
+          runs: Array.isArray(runs) ? runs.slice(0, 5) : [],
+          message,
+          hintLevel: Math.min(4, Math.max(1, Number(hintLevel) || 1)),
+          role: req.claims.role,
+        },
+      }),
+      { write: (frame) => res.write(frame), signal: controller.signal },
+    );
+    answer = result.text;
+    model = result.model;
   } finally {
     clearInterval(heartbeat);
     res.end();
@@ -332,28 +303,9 @@ aiRouter.post('/transcript', requireToken(), async (req, res) => {
   return res.json({ saved: ok, persistence: aiPersistenceEnabled });
 });
 
-// ── WAV container helper ────────────────────────────────────────────────────
-export function wrapWav(pcm, sampleRate = 24_000, channels = 1, bitDepth = 16) {
-  const data = Buffer.isBuffer(pcm) ? pcm : Buffer.from(pcm);
-  const header = Buffer.alloc(44);
-  const byteRate = (sampleRate * channels * bitDepth) / 8;
-  const blockAlign = (channels * bitDepth) / 8;
+// wrapWav lives in ./audio.js so the Next TTS route shares one implementation.
+import { wrapWav } from './audio.js';
 
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + data.length, 4);
-  header.write('WAVE', 8);
-  header.write('fmt ', 12);
-  header.writeUInt32LE(16, 16); // PCM chunk size
-  header.writeUInt16LE(1, 20); // format = PCM
-  header.writeUInt16LE(channels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitDepth, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(data.length, 40);
-
-  return Buffer.concat([header, data]);
-}
+export { wrapWav };
 
 export default aiRouter;

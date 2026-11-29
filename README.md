@@ -18,9 +18,28 @@ functional without either.
 ```
 
 Locally the engine owns the port and proxies Next, so the browser sees one
-origin. On Vercel only `apps/web` is deployed: the room falls back to a
-local-only sandbox unless you also host `apps/api` and point
-`NEXT_PUBLIC_ENGINE_URL` at it.
+origin.
+
+**On Vercel only `apps/web` is deployed, and that is a supported configuration.**
+Every endpoint the UI needs also exists as a Next route handler, on top of the
+same `@sparkpad/ai` package the engine uses:
+
+| Route | Works with no engine | What it does |
+| --- | --- | --- |
+| `POST /api/rooms` | yes | mints a room code + an owner token (the room *is* a signed claim) |
+| `POST /api/rooms/:code/join` | yes | validates the code, mints a scoped token |
+| `GET /api/rooms/:code` | yes | echoes the caller's claims |
+| `GET /api/capabilities` | yes | tells the dashboard what this deployment can do |
+| `GET /api/health` | yes | liveness |
+| `/api/ai/*` | yes | agents, static analysis, TTS, STT |
+
+What a Next-only deployment cannot do is **hold shared state**: realtime
+collaboration, presence, the shared timer and hosted execution need the
+long-lived engine. The dashboard asks `/api/capabilities` first and says so,
+instead of promising collaboration and failing a request later. To turn
+collaboration on, host `apps/api` (see `infra/devops`) and set
+`NEXT_PUBLIC_SOCKET_URL` + `NEXT_PUBLIC_SERVER_URL` to it — with the **same**
+`ENGINE_SECRET` on both tiers.
 
 ---
 

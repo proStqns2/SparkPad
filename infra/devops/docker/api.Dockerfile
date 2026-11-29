@@ -22,6 +22,7 @@ COPY apps/web/package.json ./apps/web/
 COPY apps/api/package.json ./apps/api/
 COPY packages/shared-types/package.json ./packages/shared-types/
 COPY packages/database/package.json ./packages/database/
+COPY packages/ai/package.json ./packages/ai/
 # Production deps only — the engine needs no bundler at runtime.
 RUN npm ci --omit=dev --no-audit --no-fund
 
@@ -57,18 +58,18 @@ COPY package.json ./
 COPY apps/api/package.json ./apps/api/
 COPY apps/api/server ./apps/api/server
 COPY packages/shared-types ./packages/shared-types
+# The AI layer, agent prompts and the room-token signer live here now.
+COPY packages/ai ./packages/ai
 
-# The engine resolves `sparkpad-shared` through node_modules; recreate the
-# workspace symlink that `npm ci` would have created in a full install.
-#
-# The link lives in /app/node_modules and the target in /app/packages, so the
-# path is `../packages/shared-types` — one level up. (An earlier revision used
-# `../../`, which points outside /app entirely and resolves to nothing; the
-# engine then died on `ERR_MODULE_NOT_FOUND` at boot. The `test -d` below turns
-# that class of mistake into a build failure instead of a runtime one.)
-RUN mkdir -p node_modules \
+# Recreate the two workspace symlinks `npm ci` would have made in a full
+# install. Relative depth differs because one lives in node_modules/ and the
+# other in node_modules/@sparkpad/ — get it wrong and the engine boots and dies
+# on ERR_MODULE_NOT_FOUND, which is why both are asserted below.
+RUN mkdir -p node_modules/@sparkpad \
  && ln -sfn ../packages/shared-types node_modules/sparkpad-shared \
- && test -d node_modules/sparkpad-shared/ \
+ && ln -sfn ../../packages/ai node_modules/@sparkpad/ai \
+ && test -f node_modules/sparkpad-shared/package.json \
+ && test -f node_modules/@sparkpad/ai/package.json \
  && chown -R node:node /app
 
 # uid 1000 is the built-in `node` user.

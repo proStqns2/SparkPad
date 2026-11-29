@@ -14,9 +14,11 @@ import { createClient } from '@supabase/supabase-js';
 import { diffToOp, opKey } from 'sparkpad-shared/ot';
 import { integrate } from './rebase.js';
 import { LANGUAGE_BY_ID, languageByExtension } from 'sparkpad-shared/languages';
-import config from './config.js';
-import { signToken } from './tokens.js';
+import config, { aiModule } from './config.js';
 import { NOTES_TEMPLATE, TEST_SCAFFOLDS } from './scaffolds.js';
+
+// Loaded after .env so the shared ENGINE_SECRET is the one in .env.local.
+const { signToken } = await aiModule('tokens');
 
 const MAX_LOG_ENTRIES = 4000;
 const MAX_CHAT = 300;

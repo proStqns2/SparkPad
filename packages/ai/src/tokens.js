@@ -56,25 +56,53 @@ export function verifyToken(token) {
   }
 }
 
+/**
+ * Extract a token from either a standard `Authorization: Bearer` header or the
+ * `x-spark-token` fallback, which exists because some corporate proxies strip
+ * Authorization on preflight-less POSTs.
+ *
+ * Written for both runtimes: `get` is a function, not a header bag, so the
+ * Express middleware below and a Next `Request` reader can share one rule.
+ */
+export function tokenFromHeaders(get) {
+  const header = String(get('authorization') || '');
+  if (header.toLowerCase().startsWith('bearer ')) return header.slice(7).trim();
+  return String(get('x-spark-token') || '').trim();
+}
+
+/**
+ * Framework-neutral half of the auth check: resolve claims and enforce the role
+ * and room scope. Returns `{ claims }` or `{ error: { status, error, message } }`
+ * so an HTTP adapter only has to turn the second case into a response.
+ *
+ * @param {object} args
+ * @param {(name:string)=>string|null|undefined} args.getHeader
+ * @param {string[]|null} [args.roles]
+ * @param {string} [args.roomParam]  room code from the URL, if the route has one
+ */
+export function authorizeToken({ getHeader, roles = null, roomParam = '' }) {
+  const claims = verifyToken(tokenFromHeaders(getHeader));
+  if (!claims) {
+    return { error: { status: 401, error: 'unauthorized', message: 'Missing or expired room token.' } };
+  }
+  if (roles && !roles.includes(claims.role)) {
+    return { error: { status: 403, error: 'forbidden', message: 'This action requires a different role.' } };
+  }
+  const fromParam = String(roomParam || '').toUpperCase();
+  if (fromParam && claims.room !== fromParam) {
+    return { error: { status: 403, error: 'forbidden', message: 'Token is scoped to another room.' } };
+  }
+  return { claims };
+}
+
 /** Express middleware: requires a valid room token, exposes `req.claims`. */
 export function requireToken(options = {}) {
   const { roles = null } = options;
   return (req, res, next) => {
-    const header = req.get('authorization') || '';
-    const token =
-      header.toLowerCase().startsWith('bearer ') ? header.slice(7).trim() : req.get('x-spark-token');
-    const claims = verifyToken(token);
-    if (!claims) {
-      return res.status(401).json({ error: 'unauthorized', message: 'Missing or expired room token.' });
-    }
-    if (roles && !roles.includes(claims.role)) {
-      return res.status(403).json({ error: 'forbidden', message: 'This action requires a different role.' });
-    }
-    const roomFromParams = (req.params?.roomCode || req.params?.room || '').toUpperCase();
-    if (roomFromParams && claims.room !== roomFromParams) {
-      return res.status(403).json({ error: 'forbidden', message: 'Token is scoped to another room.' });
-    }
-    req.claims = claims;
+    const roomParam = req.params?.roomCode || req.params?.room || '';
+    const result = authorizeToken({ getHeader: (name) => req.get(name), roles, roomParam });
+    if (result.error) return res.status(result.error.status).json(result.error);
+    req.claims = result.claims;
     return next();
   };
 }

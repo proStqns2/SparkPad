@@ -44,6 +44,18 @@ for (const abs of ENV_FILES) {
   loadedEnvFiles.push(abs);
 }
 
+// ── The AI layer reads process.env at module load ───────────────────────────
+// @sparkpad/ai's config is deliberately filesystem-free (it also runs inside a
+// Next bundle on Vercel), so it does not load .env files itself. The engine must
+// therefore finish loading them BEFORE anything imports the package — which is
+// why every `@sparkpad/ai` import in this app is dynamic. A static import would
+// be hoisted above the dotenv calls above and the engine would boot with no key.
+const AI_MODULES = new Map();
+export async function aiModule(name) {
+  if (!AI_MODULES.has(name)) AI_MODULES.set(name, await import(`@sparkpad/ai/${name}`));
+  return AI_MODULES.get(name);
+}
+
 const bool = (value, fallback = false) =>
   value === undefined || value === '' ? fallback : /^(1|true|yes|on)$/i.test(String(value));
 

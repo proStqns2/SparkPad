@@ -9,7 +9,7 @@
 //     the rest of the system only ever sees: chat(), stream(), speak(), transcribe().
 //   • Retries, timeouts and cancellation are handled once, here.
 // ─────────────────────────────────────────────────────────────────────────────
-import config from '../config.js';
+import config from './config.js';
 
 const DEFAULT_TIMEOUT_MS = 60_000; // interviews run long; reviews need room
 

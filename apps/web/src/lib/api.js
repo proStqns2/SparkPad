@@ -38,6 +38,14 @@ export function clearToken() {
 
 /**
  * Fetch wrapper with JSON handling + token auth.
+ *
+ * `SERVER_URL` points at the Express engine when one exists (local dev, Docker).
+ * On a deployment that is only the Next app those routes may be absent, in which
+ * case every endpoint here also exists as a route handler under
+ * src/app/api/*. A network-level failure or a 404 therefore retries against the
+ * same origin before surfacing an error — that is what keeps the dashboard
+ * working on Vercel instead of dead-ending on "Could not create the room".
+ *
  * @param {string} path   e.g. '/api/rooms'
  * @param {object} [options]
  */
@@ -71,6 +79,12 @@ export async function apiFetch(path, { method = 'GET', body, token, signal, time
       throw error;
     }
     return data;
+  } catch (error) {
+    // Only retry when the proxy itself is missing, never when the server gave a
+    // real answer: a 400 or a 403 is information, not a wrong host.
+    const proxyMissing = Boolean(SERVER_URL) && !signal && (error.status === 404 || !error.status);
+    if (!proxyMissing) throw error;
+    return apiFetch(path, { method, body, token, timeoutMs });
   } finally {
     clearTimeout(timer);
   }
@@ -105,6 +119,8 @@ export const api = {
   endRoom: (roomCode) => apiFetch(`/api/rooms/${encodeURIComponent(roomCode)}/end`, { method: 'POST' }),
   lockRoom: (roomCode, locked) =>
     apiFetch(`/api/rooms/${encodeURIComponent(roomCode)}/lock`, { method: 'POST', body: { locked } }),
+
+  capabilities: () => apiFetch('/api/capabilities'),
 
   problems: () => apiFetch('/api/problems'),
   languages: () => apiFetch('/api/languages'),

@@ -23,6 +23,7 @@ COPY apps/api/package.json ./apps/api/
 COPY packages/shared-types/package.json ./packages/shared-types/
 # The API workspace's sibling package must exist for npm to resolve the graph.
 COPY packages/database/package.json ./packages/database/
+COPY packages/ai/package.json ./packages/ai/
 RUN npm ci --include=dev --no-audit --no-fund
 
 # ── Stage 2: compile the Next.js app ────────────────────────────────────────

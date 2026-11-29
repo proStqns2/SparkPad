@@ -14,6 +14,7 @@
     "test:e2e": "node scripts/test-e2e-live.mjs"
   },
   "dependencies": {
+    "@sparkpad/ai": "*",
     "@supabase/supabase-js": "^2.45.4",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",

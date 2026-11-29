@@ -14,8 +14,8 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { Server as SocketServer } from 'socket.io';
-import config, { iceServers } from './config.js';
-import { requireToken, verifyToken } from './tokens.js';
+import config, { iceServers, aiModule } from './config.js';
+
 import { execute, activeEngine } from './executor.js';
 import {
   registry,
@@ -27,8 +27,7 @@ import {
 import { LANGUAGE_BY_ID, LANGUAGES } from 'sparkpad-shared/languages';
 import { PROBLEMS, PROBLEM_BY_ID } from 'sparkpad-shared/problems';
 import { isValidOp, opLength, transformSelection } from 'sparkpad-shared/ot';
-import { aiRouter } from './ai/routes.js';
-import { aiStatus } from './ai/provider.js';
+
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // This file is apps/api/server/index.js; the engine's static assets live in the
@@ -93,7 +92,29 @@ app.use((req, res, next) => {
 
 const api = express.Router();
 
+// @sparkpad/ai is imported dynamically, after config.js has loaded .env.local:
+// its own config module reads process.env at load time and must see the key.
+const { aiRouter } = await aiModule('http');
+const { aiStatus } = await aiModule('provider');
+const { requireToken, verifyToken } = await aiModule('tokens');
+
 // ── Health / capability discovery ───────────────────────────────────────────
+api.get('/capabilities', (req, res) => {
+  // Same shape as the Next route handler, so the dashboard can treat every
+  // deployment identically. This tier has the socket server, so realtime is on.
+  res.json({
+    server: 'engine',
+    rooms: true,
+    realtime: true,
+    collaboration: true,
+    execution: true,
+    history: persistenceEnabled,
+    persistence: persistenceEnabled,
+    ai: Boolean(process.env.OPENROUTER_API_KEY),
+    aiOffline: !process.env.OPENROUTER_API_KEY,
+  });
+});
+
 api.get('/health', (req, res) => {
   res.json({
     ok: true,
