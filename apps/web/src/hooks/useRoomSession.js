@@ -122,6 +122,11 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
   // as a first-class mode rather than a broken sandbox: peers are real.
   const enterCallsOnly = useCallback(
     async (reason) => {
+      // Both the capability probe and socket.io's own failure can land here
+      // within a second of each other. A second transport would publish a
+      // second presence entry — one person, two tiles, two peer connections —
+      // so the first caller owns the fallback.
+      if (signalingRef.current) return;
       enterSandbox(reason);
       setSignalingMode('connecting');
       const { RealtimeSignaling } = await import('@/lib/realtimeSignaling');
@@ -244,7 +249,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       .capabilities()
       .then((caps) => {
         if (disposed || !caps) return;
-        if (caps.signaling === 'supabase') {
+        if (caps.signaling === 'supabase' && !signalingRef.current) {
           enterCallsOnly(
             'This deployment has no realtime engine. The editor is local, but the call connects through Supabase Realtime.',
           );
