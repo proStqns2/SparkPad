@@ -74,6 +74,8 @@ export function VideoCallPanel({
   onScreenTrack,
   onStopScreen,
   onMediaState,
+  signalingMode = 'off',
+  iceServers = [],
   onLeave,
   onRequestTile,
   compact = false,
@@ -322,6 +324,29 @@ export function VideoCallPanel({
     [presence, mySocketId, remoteStreams, peerStates],
   );
 
+  // Without a relay, ICE can only succeed when the two networks can reach each
+  // other directly. Say so instead of letting the user guess.
+  const hasTurn = useMemo(() => {
+    const servers = iceServers || [];
+    return servers.some((server) =>
+      (Array.isArray(server.urls) ? server.urls : [server.urls]).some(
+        (url) => typeof url === 'string' && url.startsWith('turn'),
+      ),
+    );
+  }, [iceServers]);
+
+  // A peer we can see but cannot reach: negotiation stalled or ICE never
+  // completed. Almost always a missing TURN relay across two networks.
+  const unreachable = useMemo(
+    () =>
+      remotePeers.filter((peer) => {
+        const state = peer.state || {};
+        const conn = state.connection || state.connectionState;
+        return conn === 'failed' || conn === 'disconnected' || state.error;
+      }),
+    [remotePeers],
+  );
+
   const tiles = useMemo(() => {
     const self = {
       id: 'self',
@@ -356,6 +381,12 @@ export function VideoCallPanel({
           <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
             {remotePeers.length > 0 ? `${remotePeers.length + 1} in call` : 'waiting for others'}
           </p>
+          {signalingMode === 'connecting' ? (
+            <span className="text-[9px] text-amber">relay starting…</span>
+          ) : null}
+          {signalingMode === 'unavailable' ? (
+            <span className="text-[9px] text-danger">no call relay</span>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -420,6 +451,25 @@ export function VideoCallPanel({
                 <Loader2 className="h-4 w-4 animate-spin text-muted" />
                 <p className="text-[10.5px] font-medium text-ink">Waiting for the other side to join</p>
                 <p className="text-[9.5px] text-muted">Audio starts automatically once they arrive.</p>
+                {!hasTurn ? (
+                  <p className="mt-1 max-w-[220px] text-[9px] leading-relaxed text-muted/80">
+                    No TURN relay is configured, so this only connects on networks that allow a direct
+                    path (different Wi-Fi, not two mobile carriers).
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {unreachable.length > 0 ? (
+              <div className="col-span-full flex items-start gap-1.5 rounded-lg border border-amber/35 bg-amber/10 p-2 text-left">
+                <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber" />
+                <p className="text-[9.5px] leading-relaxed text-amber">
+                  <span className="font-semibold">
+                    {unreachable.length === 1 ? 'The other side is here' : 'Others are here'}
+                  </span>{' '}
+                  but the media path failed. They joined, so signalling works — the networks could not
+                  reach each other directly, which needs a TURN relay. Retrying automatically.
+                </p>
               </div>
             ) : null}
           </div>

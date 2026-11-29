@@ -41,6 +41,32 @@ collaboration on, host `apps/api` (see `infra/devops`) and set
 `NEXT_PUBLIC_SOCKET_URL` + `NEXT_PUBLIC_SERVER_URL` to it — with the **same**
 `ENGINE_SECRET` on both tiers.
 
+### Calls work without the engine
+
+Sockets are one way to signal a WebRTC call; they are not the only one. When
+`NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are set, the room
+falls back to **Supabase Realtime** for signalling and presence
+(`apps/web/src/lib/realtimeSignaling.js`). The interviewer and the candidate
+each see the other's camera tile, and the editor stays local to each browser
+because there is no shared document server.
+
+| What | Engine topology | Next-only + Supabase | Next-only, no Supabase |
+| --- | --- | --- | --- |
+| Video/audio call | yes | **yes** | no |
+| Presence in the room | yes | yes (Realtime) | — |
+| Shared code editing, chat, timer | yes | no (local copy each) | no |
+| Hosted execution | yes | no (browser only) | no |
+
+The transport is chosen at runtime: if the Socket.io engine answers, it wins;
+Supabase Realtime is the fallback. `MeshManager` is transport-agnostic, so both
+paths run the same perfect-negotiation code.
+
+**A TURN relay is still required for some networks.** STUN alone connects two
+browsers only when their NATs allow a direct path. Two participants on different
+mobile carriers usually need `NEXT_PUBLIC_TURN_URL` (+ `_USERNAME`,
+`_CREDENTIAL`); without it the call panel says the media path failed rather than
+silently showing an empty tile.
+
 ---
 
 ## Quick start

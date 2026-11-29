@@ -23,6 +23,7 @@ import {
   MessageSquare,
   Mic,
   PenTool,
+  Phone,
   ShieldCheck,
   Sparkles,
   StopCircle,
@@ -230,8 +231,9 @@ function RoomWorkspace() {
       token: session?.token,
       runs: room.runs,
       sandboxMode: room.sandboxMode,
+      signalingMode: room.signalingMode,
     }),
-    [files, activeFileId, roomApi, handleCursor, room.cursors, room.mySocketId, presence, handleEdit, getContent, handleChangeLanguage, roomCode, session?.token, room.runs, room.sandboxMode],
+    [files, activeFileId, roomApi, handleCursor, room.cursors, room.mySocketId, presence, handleEdit, getContent, handleChangeLanguage, roomCode, session?.token, room.runs, room.sandboxMode, room.signalingMode],
   );
 
   // ── Boot states ───────────────────────────────────────────────────────────
@@ -243,7 +245,15 @@ function RoomWorkspace() {
     return <BootLoading roomCode={roomCode} />;
   }
 
-  const syncState = room.sandboxMode ? 'offline' : status === 'connected' ? 'synced' : 'pending';
+  // Calls can be live over Supabase Realtime while the editor stays local.
+  const callsLive = room.signalingMode === 'connected';
+  const syncState = room.sandboxMode
+    ? callsLive
+      ? 'calls'
+      : 'offline'
+    : status === 'connected'
+      ? 'synced'
+      : 'pending';
 
   return (
     <div
@@ -313,7 +323,9 @@ function RoomWorkspace() {
           <Tooltip
             label={
               room.sandboxMode
-                ? 'Local sandbox — engine unreachable'
+                ? callsLive
+                  ? 'Editor is local to this browser — your call is connected'
+                  : 'Local sandbox — engine unreachable'
                 : status === 'connected'
                   ? 'Connected to the interview engine'
                   : 'Reconnecting…'
@@ -322,15 +334,15 @@ function RoomWorkspace() {
             <span
               className={cn(
                 'hidden items-center gap-1 rounded border px-1.5 py-0.5 text-[8.5px] font-semibold uppercase tracking-wide md:inline-flex',
-                status === 'connected'
+                status === 'connected' || callsLive
                   ? 'border-success/40 bg-success/10 text-success'
-                  : status === 'reconnecting'
+                  : status === 'reconnecting' || room.signalingMode === 'connecting'
                     ? 'border-amber/40 bg-amber/10 text-amber'
                     : 'border-hairline text-muted',
               )}
             >
               <Wifi className="h-2.5 w-2.5" />
-              {room.sandboxMode ? 'sandbox' : status}
+              {room.sandboxMode ? (callsLive ? 'calls live' : 'sandbox') : status}
             </span>
           </Tooltip>
 
@@ -493,12 +505,36 @@ function RoomWorkspace() {
 
       {/* sandbox banner */}
       {room.sandboxMode ? (
-        <div className="flex items-start gap-2 border-t border-amber/30 bg-amber/10 px-3 py-1.5 text-[10px] leading-relaxed text-amber">
-          <AlertTriangle className="h-3 w-3" />
+        <div
+          className={cn(
+            'flex items-start gap-2 border-t px-3 py-1.5 text-[10px] leading-relaxed',
+            callsLive
+              ? 'border-success/30 bg-success/10 text-success'
+              : 'border-amber/30 bg-amber/10 text-amber',
+          )}
+        >
+          {callsLive ? <Phone className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
           <span>
-            <span className="font-semibold">Local sandbox.</span> No realtime engine is reachable from
-            this deployment, so collaboration, calls, chat and hosted execution are off. The editor,
-            problem pane, AI agents and speech run entirely in this browser.
+            {callsLive ? (
+              <>
+                <span className="font-semibold">Call connected.</span> Signalling runs over Supabase
+                Realtime and each actor keeps a local copy of the editor. Your camera, microphone and
+                screen share reach the other participant, but code edits, chat and hosted execution
+                are not shared — everything else runs in this browser.
+              </>
+            ) : room.signalingMode === 'unavailable' ? (
+              <>
+                <span className="font-semibold">Editor is local.</span> This deployment has no realtime
+                engine and no Supabase project configured, so no call can be signalled. Add
+                NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to enable calls.
+              </>
+            ) : (
+              <>
+                <span className="font-semibold">Editor is local.</span> No realtime engine is reachable
+                from this deployment. The editor, problem pane, AI agents and speech run entirely in
+                this browser. Collaboration, chat and hosted execution are off.
+              </>
+            )}
           </span>
         </div>
       ) : null}
@@ -559,6 +595,8 @@ function RightRail({ tab, onTab, role, room, roomApi, identity, attachStream, on
             onScreenTrack={(track) => roomApi.setScreenTrack(track)}
             onStopScreen={() => roomApi.stopScreenShare()}
             onMediaState={(payload) => roomApi.sendMediaState(payload)}
+            signalingMode={room.signalingMode}
+            iceServers={room.iceServers}
             onLeave={onLeave}
           />
         ) : null}

@@ -104,10 +104,18 @@ export function clientIceServers() {
 export function capabilities() {
   // A socket server can only be advertised if it is reachable separately.
   const realtime = Boolean(String(process.env.NEXT_PUBLIC_SOCKET_URL || '').trim());
+  // Calls can be signalled over Supabase Realtime when no engine is reachable,
+  // so a deployment without sockets is still able to carry an interview call.
+  // Presence travels the same channel; collaboration (a shared document) does
+  // not, because it needs an authority.
+  const supabase = Boolean(config.supabase.url && config.supabase.anonKey);
   return {
     server: 'next',
     rooms: true,
     realtime,
+    calls: realtime || supabase,
+    signaling: realtime ? 'socket' : supabase ? 'supabase' : 'none',
+    presence: realtime || supabase,
     // Collaboration needs a shared authority; without one the room is local.
     collaboration: realtime,
     execution: realtime || Boolean(process.env.EXECUTION_URL),

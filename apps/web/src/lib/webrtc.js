@@ -52,6 +52,8 @@ export class PeerSession {
     this.sendingCandidates = [];
     this.negotiationQueue = Promise.resolve();
     this.restartAttempts = 0;
+    // Set once the peer has offered, so a polite side never initiates after.
+    this.remoteHasSentOffer = false;
     this.disconnectTimer = null;
     this.closed = false;
     this.remoteStream = new MediaStream();
@@ -131,10 +133,26 @@ export class PeerSession {
     await this.negotiate();
   }
 
+  /**
+   * Ask the peer to re-offer. Used when we add a track to a connection the peer
+   * already opened: our own `onnegotiationneeded` would collide with the fact
+   * that only the impolite side may create offers, so we delegate instead.
+   */
+  requestRenegotiation() {
+    if (!this.pc || this.closed) return;
+    this.sendSignal('webrtc:renegotiate', { to: this.peerId });
+  }
+
   /** Create the offer (caller politely serialised through the queue). */
   async negotiate(force = false) {
     if (!this.pc || this.closed) return;
     if (!force && this.pc.signalingState === 'have-local-offer') return;
+    if (!force && this.polite && this.remoteHasSentOffer) {
+      // The impolite peer owns offer creation on this session. Nudging it beats
+      // a raced local offer that perfect negotiation would have to roll back.
+      this.requestRenegotiation();
+      return;
+    }
 
     this.negotiationQueue = this.negotiationQueue
       .then(async () => {
@@ -161,6 +179,7 @@ export class PeerSession {
 
   async handleOffer({ sdp }) {
     if (!this.pc || this.closed) return;
+    this.remoteHasSentOffer = true;
     const readyForOffer =
       !this.makingOffer && (this.pc.signalingState === 'stable' || this.isSettingRemoteAnswerPending);
 
@@ -200,8 +219,14 @@ export class PeerSession {
     await this.#flushCandidates();
   }
 
-  async handleCandidate({ candidate }) {
-    if (!this.pc || this.closed || !candidate) return;
+  async handleCandidate({ candidate, candidates }) {
+    if (!this.pc || this.closed) return;
+    // Peers that coalesce candidates (rate-limited transports) send an array.
+    if (Array.isArray(candidates)) {
+      for (const entry of candidates) await this.handleCandidate({ candidate: entry });
+      return;
+    }
+    if (!candidate) return;
     try {
       if (!this.pc.remoteDescription) {
         // Buffer early candidates until the remote description lands.

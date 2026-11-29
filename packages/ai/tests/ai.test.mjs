@@ -309,3 +309,24 @@ test('capabilities are honest when nothing is configured', () => {
   // Collaboration must never be advertised without a realtime transport.
   if (!caps.realtime) assert.equal(caps.collaboration, false);
 });
+
+test('the capabilities contract stays internally consistent', () => {
+  const caps = capabilities();
+
+  // Exactly one transport is named, and it explains the rest.
+  assert.ok(['socket', 'supabase', 'none'].includes(caps.signaling), 'signaling is a known transport');
+  assert.equal(caps.signaling === 'socket', caps.realtime, 'socket means realtime is on');
+  assert.equal(caps.calls, caps.signaling !== 'none', 'a call needs some transport');
+  assert.equal(caps.presence, caps.calls, 'presence rides the same channel as the call');
+
+  // Calls over Supabase Realtime must never imply a shared document: that
+  // needs the engine, and the UI tells the user the editor is local.
+  assert.equal(caps.collaboration, caps.realtime);
+
+  // Execution needs a server to run code on.
+  if (!caps.realtime && !process.env.EXECUTION_URL) assert.equal(caps.execution, false);
+
+  // A Next-only deployment with no engine must still be able to answer for
+  // itself: rooms are signed tokens, so that flag is always true.
+  assert.equal(caps.rooms, true);
+});

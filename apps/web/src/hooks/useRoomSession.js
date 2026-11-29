@@ -24,6 +24,7 @@ function makeIdleCollab(fileId) {
 
 export function useRoomSession({ roomCode, token, role, displayName, userId, initialLanguage, onToast }) {
   const socketRef = useRef(null);
+  const signalingRef = useRef(null);
   const collabsRef = useRef(new Map());
   const meshRef = useRef(null);
   const fileIdRef = useRef(null);
@@ -33,6 +34,10 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
 
   const [status, setStatus] = useState('connecting'); // connecting|connected|reconnecting|offline|error
   const [sandboxMode, setSandboxMode] = useState(false);
+  // 'off' | 'connecting' | 'connected' | 'error' | 'unavailable' | 'closed'
+  // Non-'off' means Supabase Realtime is carrying call signalling because the
+  // Socket.io engine could not be reached.
+  const [signalingMode, setSignalingMode] = useState('off');
   const [room, setRoom] = useState(null);
   const [files, setFiles] = useState([]);
   const [activeFileId, setActiveFileId] = useState(null);
@@ -111,6 +116,105 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     [roomCode, role, displayName, initialLanguage, pushToast],
   );
 
+  // ── Calls-only fallback (no engine, but Supabase Realtime is reachable) ───
+  // The editor stays local (there is no room state to sync), but a signalling
+  // channel does exist, so the interview call can actually connect. Treat this
+  // as a first-class mode rather than a broken sandbox: peers are real.
+  const enterCallsOnly = useCallback(
+    async (reason) => {
+      enterSandbox(reason);
+      setSignalingMode('connecting');
+      const { RealtimeSignaling } = await import('@/lib/realtimeSignaling');
+      const transport = new RealtimeSignaling({
+        roomCode,
+        token,
+        role,
+        name: displayName,
+        onStatus: (state, detail) => {
+          if (state === 'connected') setSignalingMode('connected');
+          else if (state === 'error') setSignalingMode('error');
+          else if (state === 'unavailable') setSignalingMode('unavailable');
+          else if (state === 'closed') setSignalingMode('closed');
+          if (state === 'error') pushToast('warning', 'Call relay unavailable', detail?.message);
+        },
+      });
+      signalingRef.current = transport;
+
+      const mesh = new MeshManager({
+        localId: transport.id,
+        localRole: role,
+        sendSignal: (event, payload) => transport.emit(event, payload),
+        onPeerState: (peerId, state) => {
+          setPeerStates((prev) => ({ ...prev, [peerId]: state }));
+          if (state.remoteStream) {
+            setRemoteStreams((prev) => ({ ...prev, [peerId]: state.remoteStream }));
+          }
+        },
+        onPeerStream: (peerId, stream) => {
+          setRemoteStreams((prev) => ({ ...prev, [peerId]: stream }));
+        },
+        onPeerClosed: (peerId) => {
+          setPeerStates((prev) => {
+            const next = { ...prev };
+            delete next[peerId];
+            return next;
+          });
+          setRemoteStreams((prev) => {
+            const next = { ...prev };
+            delete next[peerId];
+            return next;
+          });
+        },
+      });
+      meshRef.current = mesh;
+      setMySocketId(transport.id);
+
+      // Every signalling event goes through the same MeshManager entry point
+      // the engine transport uses, so negotiation behaves identically.
+      for (const event of [
+        'webrtc:offer',
+        'webrtc:answer',
+        'webrtc:ice',
+        'webrtc:renegotiate',
+        'webrtc:hangup',
+        'webrtc:state',
+      ]) {
+        transport.on(event, (payload) => mesh.handleSignal(event, payload));
+      }
+
+      const trackParticipant = (participant) => {
+        if (!participant?.socketId) return;
+        setPresence((prev) => {
+          if (prev.some((p) => p.socketId === participant.socketId)) {
+            return prev.map((p) =>
+              p.socketId === participant.socketId ? { ...p, ...participant } : p,
+            );
+          }
+          return [...prev, participant];
+        });
+      };
+
+      transport.on('presence:sync', ({ participants }) => {
+        setPresence(participants);
+        // Re-sync the mesh to whoever is actually here.
+        const roles = {};
+        for (const p of participants) roles[p.socketId] = p.role;
+        mesh.syncPeers(participants.map((p) => p.socketId), roles);
+      });
+      transport.on('presence:joined', ({ participant }) => trackParticipant(participant));
+      transport.on('presence:left', ({ socketId, name }) => {
+        setPresence((prev) => prev.filter((p) => p.socketId !== socketId));
+        if (name) pushToast('info', `${name} left`, undefined);
+      });
+
+      const result = await transport.connect();
+      if (!result.configured) {
+        setSignalingMode('unavailable');
+      }
+    },
+    [enterSandbox, roomCode, token, role, displayName, pushToast],
+  );
+
   // ── Socket wiring ─────────────────────────────────────────────────────────
   useEffect(() => {
     // No token means no engine handshake. This happens on a static deploy
@@ -118,12 +222,38 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     // link is opened cold in a browser that has never joined it. Degrade to the
     // local sandbox instead of leaving a blank workspace.
     if (roomCode && !token) {
-      enterSandbox(
-        'No realtime engine is reachable, so this room is running in single-user sandbox mode. Edits and executions stay in this browser.',
+      // No engine handshake possible, but calls can still be negotiated over
+      // Supabase Realtime. Editing stays local; the call is real.
+      enterCallsOnly(
+        'No realtime engine is reachable from this deployment. The editor is local, but the call connects through Supabase Realtime.',
       );
-      return undefined;
+      // The transport outlives this render but must not outlive the room page.
+      return () => {
+        signalingRef.current?.disconnect?.();
+        signalingRef.current = null;
+      };
     }
     if (!roomCode || !token) return undefined;
+
+    let disposed = false;
+
+    // Ask the deployment what it can signal with before opening a socket. A
+    // Next-only build answers `signaling: 'supabase'`, and waiting a minute for
+    // socket.io to give up would look like a broken call.
+    api
+      .capabilities()
+      .then((caps) => {
+        if (disposed || !caps) return;
+        if (caps.signaling === 'supabase') {
+          enterCallsOnly(
+            'This deployment has no realtime engine. The editor is local, but the call connects through Supabase Realtime.',
+          );
+        }
+      })
+      .catch(() => {
+        // No /api/capabilities (static export). Fall through to socket.io and
+        // let its own failure path decide.
+      });
 
     const socket = io(SOCKET_URL || window.location.origin, {
       path: '/socket.io',
@@ -222,7 +352,9 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     });
 
     socket.io.on('reconnect_attempt', () => setStatus('reconnecting'));
-    socket.io.on('reconnect_failed', () => enterSandbox('Could not reconnect to the interview engine.'));
+    socket.io.on('reconnect_failed', () =>
+      enterCallsOnly('Lost the interview engine. The editor is local, but the call is still connected through Supabase Realtime.'),
+    );
 
     socket.on('connect_error', (error) => {
       const message = error?.message || 'connect_error';
@@ -233,7 +365,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
         // Transient — socket.io will keep retrying.
         setStatus('reconnecting');
       } else {
-        enterSandbox(message);
+        enterCallsOnly(`The interview engine rejected the connection (${message}). The editor is local, but the call connects through Supabase Realtime.`);
       }
     });
 
@@ -400,8 +532,11 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       .catch(() => {});
 
     return () => {
+      disposed = true;
       clearInterval(probe);
       meshRef.current?.destroy();
+      signalingRef.current?.disconnect?.();
+      signalingRef.current = null;
       socket.removeAllListeners();
       socket.close();
       socketRef.current = null;
@@ -424,7 +559,12 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       /** Caret / selection sharing (payload is tiny; Monaco throttles the calls). */
       sendCursor: (payload) => socketRef.current?.emit('cursor:update', payload),
 
-      sendMediaState: (payload) => socketRef.current?.emit('presence:media', payload),
+      sendMediaState: (payload) => {
+        socketRef.current?.emit('presence:media', payload);
+        // In calls-only mode presence metadata is the only way the other side
+        // learns our mic/camera state.
+        signalingRef.current?.updatePresence?.(payload);
+      },
 
       createFile: (name, language) => socketRef.current?.emit('file:create', { name, language }),
       renameFile: (fileId, name) => socketRef.current?.emit('file:rename', { fileId, name }),
@@ -449,7 +589,8 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       attachLocalStream: (stream) => {
         meshRef.current?.setLocalStream(stream);
         // Bring up sessions with everyone currently present.
-        const ids = presence.map((p) => p.socketId).filter((id) => id && id !== socketRef.current?.id);
+        const selfId = meshRef.current?.localId;
+        const ids = presence.map((p) => p.socketId).filter((id) => id && id !== selfId);
         meshRef.current?.syncPeers(ids, Object.fromEntries(presence.map((p) => [p.socketId, p.role])));
       },
       setScreenTrack: (track) => meshRef.current?.setScreenTrack(track),
@@ -467,6 +608,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
   return {
     status,
     sandboxMode,
+    signalingMode,
     room,
     files,
     activeFileId,

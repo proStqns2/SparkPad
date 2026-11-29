@@ -1,5 +1,32 @@
 import MonacoWebpackPlugin from 'monaco-editor-webpack-plugin';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import { parse as parseEnv } from 'dotenv';
+
+/**
+ * The monorepo keeps one `.env.local` at the root, which the engine reads
+ * (`apps/api/server/config.js`). Next only looks in its own directory, so
+ * without this the web app silently ran with no Supabase URL — auth and, more
+ * recently, call signalling were dead in dev while the engine was fine.
+ *
+ * Precedence mirrors the engine: a value already in `process.env` (Vercel,
+ * Docker, the shell) wins, then the root file, then apps/web's own file.
+ */
+function loadRootEnv() {
+  const candidates = [
+    path.resolve(process.cwd(), '../../.env.local'),
+    path.resolve(process.cwd(), '../../.env'),
+  ];
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    const parsed = parseEnv(fs.readFileSync(file));
+    for (const [key, value] of Object.entries(parsed)) {
+      if (process.env[key] === undefined) process.env[key] = value;
+    }
+  }
+}
+loadRootEnv();
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {

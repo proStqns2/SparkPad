@@ -28,8 +28,11 @@ export const metadata = {
   },
   twitter: { card: 'summary_large_image', title: 'SparkPad', description: 'Collaborative technical interviews.' },
   icons: {
-    icon: '/favicon.svg',
-    shortcut: '/favicon.svg',
+    // app/icon.png is picked up automatically by Next and is the same artwork
+    // as the in-app mark, so the tab, the install prompt and the header agree.
+    icon: '/brand/sparkpad-mark-32.png',
+    shortcut: '/brand/sparkpad-mark-32.png',
+    apple: '/brand/icon-256.png',
   },
 };
 
