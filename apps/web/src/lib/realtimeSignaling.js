@@ -68,6 +68,12 @@ export class RealtimeSignaling {
     this.role = role;
     this.name = name;
     this.onStatus = onStatus || (() => {});
+    // Same jittered backoff philosophy as the socket transport: a channel can
+    // fail for a second and recover, so a single CHANNEL_ERROR must not close
+    // the room for good.
+    this._attempts = 0;
+    this._retryTimer = null;
+    this.maxAttempts = 6;
     /** Stable public id other peers use to address us. @type {string} */
     this.id = `r_${Math.random().toString(36).slice(2, 10)}`;
     this.connected = false;
@@ -236,6 +242,7 @@ export class RealtimeSignaling {
       if (this.closed) return;
       if (status === 'SUBSCRIBED') {
         this.connected = true;
+        this._attempts = 0;
         this.onStatus('connected');
         publishPresence();
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
@@ -243,13 +250,22 @@ export class RealtimeSignaling {
         // The most common reason a private channel is refused is a missing or
         // scoped-wrong policy on realtime.messages. Say which file fixes it
         // instead of surfacing a bare CHANNEL_ERROR.
-        this.onStatus('error', {
-          message:
-            error?.message ||
-            (status === 'CHANNEL_ERROR'
-              ? 'Realtime refused the channel — check the sparkpad:room policies in realtime.messages (migration 0004).'
-              : status),
-        });
+        this._attempts += 1;
+        this.onStatus('reconnecting', { attempt: this._attempts });
+        // Give up only after the retries below have all failed; the first two
+        // failures are routine (a laptop waking, a proxy dropping a socket) and
+        // announcing them as an error is what made a working room look broken.
+        if (this._attempts > this.maxAttempts) {
+          this.onStatus('error', {
+            message:
+              error?.message ||
+              (status === 'CHANNEL_ERROR'
+                ? 'Realtime refused the channel — check the sparkpad:room policies in realtime.messages (migration 0004).'
+                : status),
+          });
+        } else {
+          this._scheduleRejoin();
+        }
       } else if (status === 'CLOSED') {
         this.onStatus('closed');
       }
@@ -268,6 +284,40 @@ export class RealtimeSignaling {
     return { participants: [], configured: true };
   }
 
+  /**
+   * Re-subscribe after a failed channel.
+   *
+   * Supabase retries the socket itself but does not rejoin a channel whose
+   * subscribe callback reported an error, and a channel left in that state
+   * silently receives nothing: presence stays empty and no offer is ever
+   * exchanged, which the user experiences as "the call never connects". One
+   * joined channel per room is the whole point of this class, so the retry
+   * lives here rather than in the hook.
+   */
+  _scheduleRejoin() {
+    if (this.closed || this._retryTimer) return;
+    // 1s, then 2, 4, 8… capped, with jitter so two tabs do not retry in lockstep.
+    const delay = Math.min(1000 * 2 ** (this._attempts - 1), 15_000) + Math.random() * 400;
+    this._retryTimer = setTimeout(async () => {
+      this._retryTimer = null;
+      if (this.closed || !this._client) return;
+      const topic = `${CHANNEL_PREFIX}${this.roomCode}`;
+      try {
+        if (this._channel) await this._client.removeChannel(this._channel);
+      } catch {
+        /* the dead channel may already be gone */
+      }
+      if (this.closed) return;
+      this._channel = null;
+      // Reconnect builds a fresh channel and re-attaches every listener, so
+      // the relay handlers cannot be lost by rejoining.
+      await this.connect().catch(() => {
+        this._attempts += 1;
+        this._scheduleRejoin();
+      });
+    }, delay);
+  }
+
   /** Keep our media state (mic/camera/screen) visible to the other side. */
   updatePresence(patch) {
     this._presence = { ...this._presence, ...patch };
@@ -277,6 +327,10 @@ export class RealtimeSignaling {
 
   async disconnect() {
     this.closed = true;
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
     if (typeof document !== 'undefined' && this._onVisibility) {
       document.removeEventListener('visibilitychange', this._onVisibility);
     }

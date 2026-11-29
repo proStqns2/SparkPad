@@ -300,3 +300,61 @@ test('the channel is private, so migration 0004 policy actually applies', async 
   assert.equal(channel.config?.config?.private, true, 'private: true is what enables RLS');
   assert.equal(channel.topic, 'sparkpad:room:R9', 'topic matches the policy prefix');
 });
+
+test('a failed channel is rejoined instead of leaving the room silent', async () => {
+  // Supabase retries the websocket but does not rejoin a channel whose
+  // subscribe callback reported an error. Left unhandled, the room is joined
+  // only in appearance: presence stays empty, no offer is exchanged, and the
+  // user sees "the call never connects". The transport must rejoin by itself.
+  const statuses = [];
+  const channels = [];
+  let subscribeCount = 0;
+  const fake = makeFakeSupabase();
+  const flaky = {
+    ...fake,
+    channel(topic, config) {
+      subscribeCount += 1;
+      const ch = fake.channel(topic, config);
+      const realSubscribe = ch.subscribe.bind(ch);
+      ch.subscribe = async (cb) => {
+        // First attempt fails the way a refused private channel does, then the
+        // retry succeeds — the exact shape of the production incident.
+        if (subscribeCount === 1) {
+          cb?.('CHANNEL_ERROR', { message: 'boom' });
+          return ch;
+        }
+        return realSubscribe(cb);
+      };
+      channels.push(ch);
+      return ch;
+    },
+  };
+
+  const transport = new RealtimeSignaling({
+    roomCode: 'RETRY1',
+    token: 'tok',
+    role: 'candidate',
+    name: 'Grace',
+    clientFactory: async () => flaky,
+    onStatus: (state) => statuses.push(state),
+  });
+  await transport.connect();
+
+  assert.equal(
+    statuses[0],
+    'reconnecting',
+    'a routine failure is announced as reconnecting, not as a dead room',
+  );
+  assert.equal(
+    statuses.includes('error'),
+    false,
+    'one failed subscribe is not reported as a permanent failure',
+  );
+
+  // The retry is on a timer; wait for it rather than asserting on internals.
+  await new Promise((resolve) => setTimeout(resolve, 1600));
+  assert.equal(statuses.includes('connected'), true, 'the room comes back on its own');
+  assert.ok(subscribeCount >= 2, 'a fresh channel was created for the retry');
+  assert.equal(transport.connected, true);
+  await transport.disconnect();
+});

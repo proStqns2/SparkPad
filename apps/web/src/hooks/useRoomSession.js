@@ -156,6 +156,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
         name: displayName,
         onStatus: (state, detail) => {
           if (state === 'connected') setSignalingMode('connected');
+          else if (state === 'reconnecting') setSignalingMode('connecting');
           else if (state === 'error') setSignalingMode('error');
           else if (state === 'unavailable') setSignalingMode('unavailable');
           else if (state === 'closed') setSignalingMode('closed');

@@ -91,12 +91,19 @@ function roomBanner(signalingMode, sandboxMode) {
           }
         : signalingMode === 'off'
           ? null
-          : {
-              tone: 'warn',
-              icon: 'warn',
-              title: 'Reconnecting…',
-              body: 'The realtime connection dropped, so the other participant cannot see your edits until it comes back. What you type is kept in this browser in the meantime.',
-            };
+          : signalingMode === 'error' || signalingMode === 'closed'
+            ? {
+                tone: 'warn',
+                icon: 'warn',
+                title: 'Realtime channel is down.',
+                body: 'The room could not rejoin its signalling channel after several attempts, so the other participant cannot see your edits. What you type is kept in this browser. If this persists, the deployment is missing the realtime policies (migration 0004) or the Supabase keys.',
+              }
+            : {
+                tone: 'warn',
+                icon: 'warn',
+                title: 'Reconnecting…',
+                body: 'The realtime connection dropped, so the other participant cannot see your edits until it comes back. What you type is kept in this browser in the meantime.',
+              };
 }
 
 /**
