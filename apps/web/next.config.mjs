@@ -12,6 +12,11 @@ const nextConfig = {
   output: process.env.NEXT_OUTPUT === 'standalone' ? 'standalone' : undefined,
   reactStrictMode: true,
   poweredByHeader: false,
+  // Every image here is a local PNG under /public/icons, rendered with a plain
+  // <img> so it can carry an onError fallback. The optimizer is therefore never
+  // invoked, and leaving it reachable only exposes the /_next/image attack
+  // surface (remote-pattern SSRF, cache exhaustion) for zero benefit.
+  images: { unoptimized: true },
   experimental: {
     optimizePackageImports: ['lucide-react', 'framer-motion'],
     // Monorepo: `next build` must trace files from the repo root, not just this

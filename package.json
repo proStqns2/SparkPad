@@ -2,7 +2,7 @@
   "name": "sparkforge",
   "version": "1.0.0",
   "private": true,
-  "description": "SPARKFORGE CORE — the monorepo behind SparkPad: a collaborative technical-interview platform with a realtime OT engine, WebRTC media, sandboxed execution and four AI agents.",
+  "description": "SPARKFORGE CORE \u2014 the monorepo behind SparkPad: a collaborative technical-interview platform with a realtime OT engine, WebRTC media, sandboxed execution and four AI agents.",
   "type": "module",
   "workspaces": [
     "apps/*",
@@ -12,19 +12,22 @@
     "node": ">=18.17.0"
   },
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "dev:web": "npm run dev --workspace @sparkpad/web",
-    "dev:api": "npm run dev --workspace @sparkpad/api",
     "build": "npm run build --workspace @sparkpad/web",
-    "start": "npm run start --workspace @sparkpad/api",
+    "db:push": "node packages/database/src/migrate.mjs",
+    "db:seed": "node packages/database/src/migrate.mjs --seed",
+    "db:status": "node packages/database/src/migrate.mjs --status",
+    "dev": "node scripts/dev.mjs",
+    "dev:api": "npm run dev --workspace @sparkpad/api",
+    "dev:web": "npm run dev --workspace @sparkpad/web",
     "lint": "npm run lint --workspace @sparkpad/web",
     "setup": "node scripts/check-env.mjs",
+    "start": "npm run start --workspace @sparkpad/api",
     "test": "npm run test --workspace @sparkpad/shared && npm run test --workspace @sparkpad/api",
-    "test:shared": "npm run test --workspace @sparkpad/shared",
-    "test:ot": "npm run test:ot --workspace @sparkpad/api",
     "test:collab": "npm run test:collab --workspace @sparkpad/api",
+    "test:db": "npm test --workspace @sparkpad/database",
     "test:e2e": "npm run test:e2e --workspace @sparkpad/api",
-    "db:push": "node scripts/db-push.mjs"
+    "test:ot": "npm run test:ot --workspace @sparkpad/api",
+    "test:shared": "npm run test --workspace @sparkpad/shared"
   },
   "devDependencies": {
     "dotenv": "^16.4.5"
