@@ -83,7 +83,13 @@ function makeFakeSupabase() {
   }
 
   return {
-    channel: (topic, config) => channelFor(topic, config),
+    // Records the topics so a test can assert on the channel configuration.
+    topics: rooms,
+    channel: (topic, config) => {
+      const channel = channelFor(topic, config);
+      channel.config = config;
+      return channel;
+    },
     async removeChannel(ch) {
       rooms.get(ch.topic)?.delete(ch);
     },
@@ -278,4 +284,19 @@ test('candidates are coalesced to respect the Realtime message budget', async ()
   assert.equal(batches.length, 1, '12 candidates become a single message');
   assert.equal(batches[0].candidates.length, 12, 'none are dropped');
   assert.equal(batches[0].to, b.id, 'the addressee is preserved');
+});
+
+test('the channel is private, so migration 0004 policy actually applies', async () => {
+  const fake = makeFakeSupabase();
+  const transport = new RealtimeSignaling({
+    roomCode: 'R9',
+    role: 'interviewer',
+    name: 'Ada',
+    clientFactory: async () => fake,
+  });
+  await transport.connect();
+  const channel = [...fake.topics.get('sparkpad:room:R9')][0];
+  assert.ok(channel, 'the transport opened a channel for the room topic');
+  assert.equal(channel.config?.config?.private, true, 'private: true is what enables RLS');
+  assert.equal(channel.topic, 'sparkpad:room:R9', 'topic matches the policy prefix');
 });

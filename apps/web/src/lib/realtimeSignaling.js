@@ -175,6 +175,11 @@ export class RealtimeSignaling {
 
     const channel = client.channel(`${CHANNEL_PREFIX}${this.roomCode}`, {
       config: {
+        // `private` is what routes this channel through realtime.messages and
+        // therefore through migration 0004's RLS policies. Without it Supabase
+        // treats the topic as public, skips the policy check entirely, and any
+        // stray subscription to the same name would receive the SDP bodies.
+        private: true,
         // presence is how we learn who to call; broadcast carries the SDP/ICE.
         presence: { key: this.id },
         broadcast: { self: false, ack: false },
@@ -235,7 +240,16 @@ export class RealtimeSignaling {
         publishPresence();
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
         this.connected = false;
-        this.onStatus('error', { message: error?.message || status });
+        // The most common reason a private channel is refused is a missing or
+        // scoped-wrong policy on realtime.messages. Say which file fixes it
+        // instead of surfacing a bare CHANNEL_ERROR.
+        this.onStatus('error', {
+          message:
+            error?.message ||
+            (status === 'CHANNEL_ERROR'
+              ? 'Realtime refused the channel — check the sparkpad:room policies in realtime.messages (migration 0004).'
+              : status),
+        });
       } else if (status === 'CLOSED') {
         this.onStatus('closed');
       }
