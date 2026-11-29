@@ -1,0 +1,125 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# infra/devops/docker-compose.yml — the full SparkForge stack, locally.
+#
+#   docker compose -f infra/devops/docker-compose.yml up --build
+#
+# Topology (single public origin):
+#   nginx :8080  →  web :3000        (static + RSC + /api/ai/*)
+#                →  api :4000        (/api/*, /socket.io)
+#
+# The engine proxies anything it does not own to the web tier, and nginx routes
+# /socket.io and /api to the engine directly so WebSocket upgrades never touch
+# Next. Supabase is external (hosted) — there is no database container, because
+# Postgres RLS policies, triggers and the auth service live in Supabase.
+# ─────────────────────────────────────────────────────────────────────────────
+name: sparkforge
+
+services:
+  # ── Realtime engine: REST, Socket.io OT, WebRTC signalling, execution ──────
+  api:
+    build:
+      context: ../..
+      dockerfile: infra/devops/docker/api.Dockerfile
+    image: sparkforge/api:local
+    restart: unless-stopped
+    env_file:
+      - ../../.env.local
+    environment:
+      NODE_ENV: production
+      ENGINE_PORT: "4000"
+      NEXT_UPSTREAM: http://web:3000
+      ALLOW_ANY_ORIGIN: "true"
+      TRUST_PROXY: "true"
+    ports:
+      - "4000:4000"
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # Untrusted submissions run as subprocesses in this container. These caps
+    # stop one runaway program from taking the whole host down.
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2g
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── Next.js application ────────────────────────────────────────────────────
+  web:
+    build:
+      context: ../..
+      dockerfile: infra/devops/docker/web.Dockerfile
+      args:
+        # NEXT_PUBLIC_* are inlined at build time, so they must be passed here.
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+        NEXT_PUBLIC_SOCKET_URL: ${NEXT_PUBLIC_SOCKET_URL:-}
+        NEXT_PUBLIC_STUN_URLS: ${NEXT_PUBLIC_STUN_URLS:-stun:stun.l.google.com:19302}
+        NEXT_PUBLIC_TURN_URL: ${NEXT_PUBLIC_TURN_URL:-}
+    image: sparkforge/web:local
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── Edge reverse proxy: the only published surface ─────────────────────────
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

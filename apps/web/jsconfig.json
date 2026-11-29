@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"],
+      "sparkpad-shared": ["../../packages/shared-types/index.mjs"],
+      "sparkpad-shared/*": ["../../packages/shared-types/*.mjs"]
+    },
+    "jsx": "preserve",
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "checkJs": false
+  },
+  "include": ["src/**/*", "next.config.mjs", "../../packages/shared-types/**/*.mjs"],
+  "exclude": ["node_modules", ".next", ".next-dev"]
+}

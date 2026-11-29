@@ -1,0 +1,44 @@
+# Build context hygiene.
+#
+# Both Dockerfiles take the monorepo root as their context (they COPY apps/ and
+# packages/ relative to it), so without this file every `docker build` ships the
+# entire local tree to the daemon — 686 MB of node_modules, plus .git, plus
+# whatever is in the working directory. `.env.local` is the one that matters:
+# the daemon receives every file it is handed, ignored or not, so secrets must
+# never leave the machine in the first place.
+#
+# Order matters. Docker applies these in sequence and the last matching pattern
+# wins, so the `!` re-includes have to come *after* the pattern they undo.
+
+# ── Secrets ─────────────────────────────────────────────────────────────────
+# `.env.example` is documentation and is the one file that must survive.
+.env*
+!.env.example
+
+# ── Dependencies: always installed inside the image ─────────────────────────
+node_modules
+
+# ── Build output ───────────────────────────────────────────────────────────
+.next
+.next-dev
+out
+dist
+coverage
+
+# ── VCS and editor noise ────────────────────────────────────────────────────
+# .github/ is deliberately kept: workflows cost a few KB, and a directory
+# excluded here cannot be re-included later by anything below it.
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+*.log
+npm-debug.log*
+.vercel
+
+# ── Tests: neither image runs them (CI does) ────────────────────────────────
+**/tests
+**/__tests__
+**/*.test.mjs
+**/*.test.js
