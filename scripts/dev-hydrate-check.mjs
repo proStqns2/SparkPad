@@ -9,6 +9,8 @@ const url = process.env.URL;
 const dom = await JSDOM.fromURL(url, {
   runScripts: 'dangerously', resources: 'usable', pretendToBeVisual: true, virtualConsole: vc,
   beforeParse(window) {
+    window.TextEncoder = globalThis.TextEncoder;
+    window.TextDecoder = globalThis.TextDecoder;
     window.ReadableStream = globalThis.ReadableStream;
     window.WritableStream = globalThis.WritableStream;
     window.TransformStream = globalThis.TransformStream;

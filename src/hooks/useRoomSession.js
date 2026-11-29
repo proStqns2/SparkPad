@@ -113,6 +113,16 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
 
   // ── Socket wiring ─────────────────────────────────────────────────────────
   useEffect(() => {
+    // No token means no engine handshake. This happens on a static deploy
+    // (e.g. Vercel) where the Socket.io engine is not running, or when a room
+    // link is opened cold in a browser that has never joined it. Degrade to the
+    // local sandbox instead of leaving a blank workspace.
+    if (roomCode && !token) {
+      enterSandbox(
+        'No realtime engine is reachable, so this room is running in single-user sandbox mode. Edits and executions stay in this browser.',
+      );
+      return undefined;
+    }
     if (!roomCode || !token) return undefined;
 
     const socket = io(SOCKET_URL || window.location.origin, {

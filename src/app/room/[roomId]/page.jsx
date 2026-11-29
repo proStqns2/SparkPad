@@ -103,6 +103,19 @@ function RoomWorkspace() {
         setSession({ token: data.token, role: data.role, name: displayName });
       } catch (error) {
         if (cancelled) return;
+        // A static deployment (Vercel) has no engine behind /api. Rather than
+        // dead-ending on "Failed to fetch", open the room in local sandbox
+        // mode: the IDE, problem pane, speech and AI tabs still work, and the
+        // UI says exactly what is unavailable.
+        const engineMissing =
+          error.status === 404 ||
+          !error.status || // network failure / no API route at all
+          error.code === 'room_not_found';
+        if (engineMissing) {
+          setSession({ token: null, role: requestedRole, name: displayName, sandbox: true });
+          setBooting(false);
+          return;
+        }
         setBootError(error.message || 'Could not join this room.');
         setBooting(false);
       }
@@ -480,9 +493,13 @@ function RoomWorkspace() {
 
       {/* sandbox banner */}
       {room.sandboxMode ? (
-        <div className="flex items-center gap-2 border-t border-amber/30 bg-amber/10 px-3 py-1.5 text-[10px] text-amber">
+        <div className="flex items-start gap-2 border-t border-amber/30 bg-amber/10 px-3 py-1.5 text-[10px] leading-relaxed text-amber">
           <AlertTriangle className="h-3 w-3" />
-          Local sandbox: the realtime engine is unreachable, so edits and calls are disabled.
+          <span>
+            <span className="font-semibold">Local sandbox.</span> No realtime engine is reachable from
+            this deployment, so collaboration, calls, chat and hosted execution are off. The editor,
+            problem pane, AI agents and speech run entirely in this browser.
+          </span>
         </div>
       ) : null}
     </div>

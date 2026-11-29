@@ -281,7 +281,7 @@ function Field({ label, icon: Icon, children }) {
 // ── Navbar ──────────────────────────────────────────────────────────────────
 export function Navbar({ variant = 'marketing' }) {
   const { isAuthenticated, profile, user, signOut, loading } = useAuth();
-  const { isSpark } = useTheme();
+  const { isSpark, mounted: themeReady } = useTheme();
   const toast = useToast();
   const [authMode, setAuthMode] = useState(null); // 'signin' | 'signup' | null
   const [scrolled, setScrolled] = useState(false);
@@ -452,8 +452,10 @@ export function Navbar({ variant = 'marketing' }) {
           ) : null}
         </AnimatePresence>
 
-        {/* Spark-mode bottom hairline */}
-        {isSpark ? (
+        {/* Spark-mode bottom hairline. Gated on `mounted` because the theme is
+            read from localStorage after hydration — rendering it during the
+            server pass would mismatch on every page. */}
+        {themeReady && isSpark ? (
           <div
             aria-hidden
             className="pointer-events-none absolute inset-x-0 bottom-0 h-px"
