@@ -96,7 +96,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
 
   // ── Sandbox fallback (engine unreachable) ────────────────────────────────
   const enterSandbox = useCallback(
-    (reason) => {
+    (reason, toastTitle = 'Running in local sandbox') => {
       const fallback = getSandboxFallback({ ...(initialLanguage ? { language: initialLanguage } : {}) });
       setSandboxMode(true);
       setStatus('offline');
@@ -126,7 +126,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       }
       pushToast(
         'warning',
-        'Running in local sandbox',
+        toastTitle,
         reason || 'The realtime engine is unreachable, so edits stay in this browser.',
       );
     },
@@ -146,7 +146,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       // two presence entries: one person, two tiles, two peer connections.
       if (signalingRef.current || callsStartingRef.current) return;
       callsStartingRef.current = true;
-      enterSandbox(reason);
+      enterSandbox(reason, 'Peer-to-peer room');
       setSignalingMode('connecting');
       const { RealtimeSignaling } = await import('@/lib/realtimeSignaling');
       const transport = new RealtimeSignaling({
