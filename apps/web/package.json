@@ -1,0 +1,36 @@
+{
+  "name": "@sparkpad/web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The Next.js application: landing page, interview room, Monaco IDE, WebRTC call UI, AI console and the standalone speech tab.",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 3001",
+    "build": "NODE_OPTIONS=--max-old-space-size=4096 next build",
+    "start": "next start -p ${PORT:-3000}",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "^4.6.0",
+    "@supabase/ssr": "^0.5.2",
+    "@supabase/supabase-js": "^2.45.4",
+    "clsx": "^2.1.1",
+    "jszip": "^3.10.1",
+    "lucide-react": "^0.454.0",
+    "monaco-editor": "^0.52.2",
+    "next": "^14.2.35",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "socket.io-client": "^4.8.1",
+    "sparkpad-shared": "*",
+    "tailwind-merge": "^2.5.4"
+  },
+  "devDependencies": {
+    "autoprefixer": "^10.4.20",
+    "eslint": "^8.57.1",
+    "eslint-config-next": "^14.2.35",
+    "monaco-editor-webpack-plugin": "^7.1.1",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.14"
+  }
+}

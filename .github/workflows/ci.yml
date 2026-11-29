@@ -1,0 +1,154 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# .github/workflows/ci.yml — the gate every change must pass.
+#
+# Three parallel jobs (shared, api, web) plus a docker job that only runs on the
+# default branch, because building two images on every PR is a waste of runner
+# minutes when the Dockerfiles change as rarely as they do.
+# ─────────────────────────────────────────────────────────────────────────────
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A superseded run on the same ref tells you nothing; cancel it and free the
+# runner rather than queueing behind a stale commit.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '20'
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  # ── Shared domain package: OT algebra, language catalogue, problem bank ────
+  shared:
+    name: shared-types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: OT unit + property tests
+        run: npm run test:shared
+      - name: Verify every export in the barrel resolves
+        run: node -e "import('sparkpad-shared').then(m=>{const n=Object.keys(m);if(n.length<30)throw new Error('barrel lost exports: '+n.length);console.log('barrel exports:',n.length)})"
+
+  # ── Realtime engine ────────────────────────────────────────────────────────
+  api:
+    name: api
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+
+      - name: OT fuzz (convergence, compose, invert)
+        run: npm run test:ot
+
+      - name: Collaboration simulation
+        run: npm run test:collab
+
+      - name: Every server module must at least import cleanly
+        run: |
+          for f in apps/api/server/*.js apps/api/server/ai/*.js; do
+            node --input-type=module -e "import('./$f').then(()=>{},e=>{console.error('$f:',e.message);process.exit(1)})"
+          done
+          echo "all engine modules import cleanly"
+
+      - name: Boot the engine and hit its health endpoint
+        env:
+          ENGINE_PORT: '4100'
+          ENGINE_SECRET: ci-test-secret-not-a-real-one
+        run: |
+          node apps/api/server/index.js > /tmp/engine.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:4100/api/health > /tmp/health.json; then break; fi
+            sleep 0.5
+          done
+          cat /tmp/health.json
+          node -e "const h=require('/tmp/health.json');if(!h.ok)throw new Error('health not ok')"
+          node -e "
+            fetch('http://127.0.0.1:4100/api/ai/status')
+              .then(r=>r.json())
+              .then(s=>{
+                if(!Array.isArray(s.agents)||s.agents.length!==4)throw new Error('expected 4 agents, got '+JSON.stringify(s.agents));
+                console.log('agents:',s.agents.map(a=>a.id).join(','));
+              })"
+          kill %1 || true
+
+  # ── Next.js application ───────────────────────────────────────────────────
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Production build
+        env:
+          # The build must succeed with NO credentials — that is the offline
+          # contract the whole product is designed around.
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npm run build
+
+      - name: Assert the routes that matter were emitted
+        run: |
+          test -d apps/web/.next/server/app || { echo "no app output"; exit 1; }
+          node -e "
+            const m=require('./apps/web/.next/server/app-paths-manifest.json');
+            const paths=Object.keys(m);
+            for (const want of ['/page','/speech/page','/dashboard/page','/room/[roomId]/page','/auth/callback/page']) {
+              if(!paths.includes(want)) throw new Error('missing route: '+want+'\n'+paths.join('\n'));
+            }
+            console.log('routes present:',paths.length);"
+
+  # ── Container images (default branch only) ────────────────────────────────
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    needs: [shared, api, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the engine image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/devops/docker/api.Dockerfile
+          push: false
+          tags: sparkforge/api:ci
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+
+      - name: Build the web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/devops/docker/web.Dockerfile
+          push: false
+          tags: sparkforge/web:ci
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max

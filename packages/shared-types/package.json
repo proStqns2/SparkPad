@@ -1,0 +1,27 @@
+{
+  "name": "sparkpad-shared",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fire-and-forget-free shared domain layer: operational transformation, language catalogue and interview problem bank. Used by both apps/web (browser) and apps/api (engine).",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./ot": "./ot.mjs",
+    "./languages": "./languages.mjs",
+    "./problems": "./problems.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "ot.mjs",
+    "languages.mjs",
+    "problems.mjs"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18.17.0"
+  }
+}

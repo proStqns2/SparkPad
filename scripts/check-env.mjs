@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WEB_DIR = path.join(ROOT, 'apps', 'web');
 const envPath = path.join(ROOT, '.env.local');
 
 const green = (s) => `\x1b[32m${s}\x1b[0m`;

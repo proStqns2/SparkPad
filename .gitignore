@@ -40,3 +40,8 @@ coverage/
 
 # Dev/build separation
 .next-dev/
+
+# monorepo build output
+apps/*/.next/
+apps/*/.next-dev/
+apps/*/.vercel/
