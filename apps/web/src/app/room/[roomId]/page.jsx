@@ -517,10 +517,10 @@ function RoomWorkspace() {
           <span>
             {callsLive ? (
               <>
-                <span className="font-semibold">Call connected.</span> Signalling runs over Supabase
-                Realtime and each actor keeps a local copy of the editor. Your camera, microphone and
-                screen share reach the other participant, but code edits, chat and hosted execution
-                are not shared — everything else runs in this browser.
+                <span className="font-semibold">Peer-to-peer room.</span> No engine holds a shared
+                document, so the two browsers agree between themselves over Supabase Realtime: the
+                call, the code you type and the chat all reach the other participant. Hosted
+                execution and the interviewer rubric stay local to each browser.
               </>
             ) : room.signalingMode === 'unavailable' ? (
               <>

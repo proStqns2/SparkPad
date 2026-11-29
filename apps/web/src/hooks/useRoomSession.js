@@ -13,6 +13,7 @@ import { SOCKET_URL, api, clientIceServers } from '@/lib/api';
 import { CollabClient } from '@/lib/collabClient';
 import { MeshManager } from '@/lib/webrtc';
 import { getSandboxFallback } from '@/lib/sandboxRoom';
+import { PeerCollab, makeAuthorId } from '@/lib/peerCollab';
 
 const RECONNECT_HINT = 'Reconnecting to the interview engine…';
 
@@ -29,6 +30,10 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
   const meshRef = useRef(null);
   // Synchronous guard for the calls-only fallback; see enterCallsOnly.
   const callsStartingRef = useRef(false);
+  // Peer-to-peer collaboration used when there is no engine to be authoritative.
+  const peerCollabRef = useRef(null);
+  const peerCollabIdRef = useRef(null);
+  const myIdRef = useRef(null);
   const fileIdRef = useRef(null);
   const currentFileRef = useRef(null);
   const toastRef = useRef(onToast);
@@ -109,6 +114,14 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
         collabsRef.current.set(file.id, collab);
       }
       currentFileRef.current = fallback.files[0].content;
+      // Seed the peer-collaboration documents so an edit can be stamped and
+      // sent as soon as someone else is present.
+      const engine = peerCollabRef.current;
+      if (engine) {
+        for (const file of fallback.files) {
+          engine.registerFile(file.id, file.content, { name: file.name, language: file.language });
+        }
+      }
       pushToast(
         'warning',
         'Running in local sandbox',
@@ -209,11 +222,63 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
         const roles = {};
         for (const p of participants) roles[p.socketId] = p.role;
         mesh.syncPeers(participants.map((p) => p.socketId), roles);
+
+        const ids = participants.map((p) => p.socketId).filter((id) => id && id !== transport.id);
+        const engine = peerCollabRef.current;
+        if (engine) {
+          engine.setPeers(ids);
+          if (ids.length && !engine.snapshotRequested) {
+            engine.snapshotRequested = true;
+            // Ask for the room document once someone is here to answer.
+            engine.requestSnapshot();
+          }
+        }
       });
       transport.on('presence:joined', ({ participant }) => trackParticipant(participant));
       transport.on('presence:left', ({ socketId, name }) => {
         setPresence((prev) => prev.filter((p) => p.socketId !== socketId));
         if (name) pushToast('info', `${name} left`, undefined);
+      });
+
+      // ── Shared editor without a server ──────────────────────────────────
+      // The engine normally owns the document. There is no engine here, so the
+      // browsers agree among themselves: every edit goes out as stamped line
+      // patches on the same channel that carries the call.
+      const authorId = peerCollabIdRef.current || makeAuthorId(role);
+      peerCollabIdRef.current = authorId;
+      const collab = new PeerCollab({
+        authorId,
+        role,
+        send: (event, payload) => transport.emit(event, payload),
+        onRemoteDoc: (content, fileId) => {
+          // The peer engine already merged, so its answer is authoritative for
+          // both sides. Rebasing the local OT client keeps `getContent()` in
+          // agreement with what the editor will show.
+          const client = collabsRef.current.get(fileId);
+          if (client) client.resync(content, client.revision ?? 0);
+          currentFileRef.current = content;
+          // Always publish, even for a background file: the editor swaps to it
+          // later and must not read a stale snapshot.
+          setFiles((prev) => prev.map((file) => (file.id === fileId ? { ...file, content } : file)));
+          if (fileId === fileIdRef.current) {
+            window.dispatchEvent(
+              new CustomEvent('sparkpad:remote-doc', { detail: { fileId, doc: content } }),
+            );
+          }
+        },
+      });
+      peerCollabRef.current = collab;
+
+      transport.on('sparkpad:patch', (payload) => collab.handlePatch(payload));
+      transport.on('sparkpad:chat', (message) => {
+        if (!message?.body) return;
+        setChat((prev) =>
+          prev.some((existing) => existing.id === message.id) ? prev : [...prev, message].slice(-300),
+        );
+      });
+      transport.on('sparkpad:snapshot', (payload) => {
+        if (payload?.request) collab.handleSnapshotRequest(payload);
+        else collab.handleSnapshot(payload);
       });
 
       const result = await transport.connect();
@@ -238,7 +303,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       // No engine handshake possible, but calls can still be negotiated over
       // Supabase Realtime. Editing stays local; the call is real.
       enterCallsOnly(
-        'No realtime engine is reachable from this deployment. The editor is local, but the call connects through Supabase Realtime.',
+        'No realtime engine is reachable from this deployment, so the room runs peer-to-peer: the call, the code and the chat reach the other participant over Supabase Realtime.',
       );
       // The transport outlives this render but must not outlive the room page.
       return () => {
@@ -259,7 +324,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
         if (disposed || !caps) return;
         if (caps.signaling === 'supabase' && !signalingRef.current) {
           enterCallsOnly(
-            'This deployment has no realtime engine. The editor is local, but the call connects through Supabase Realtime.',
+            'This deployment has no realtime engine, so the room runs peer-to-peer over Supabase Realtime: call, code and chat reach the other participant.',
           );
         }
       })
@@ -548,6 +613,8 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       disposed = true;
       clearInterval(probe);
       meshRef.current?.destroy();
+      peerCollabRef.current?.destroy();
+      peerCollabRef.current = null;
       signalingRef.current?.disconnect?.();
       signalingRef.current = null;
       socket.removeAllListeners();
@@ -566,6 +633,8 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
         if (!collab) return false;
         const result = collab.applyLocal(nextDoc);
         if (fileId === fileIdRef.current) currentFileRef.current = result.doc;
+        // With no engine, the peers are the authority: send the stamped patch.
+        peerCollabRef.current?.applyLocal(fileId, result.doc);
         return true;
       },
 
@@ -584,7 +653,25 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       deleteFile: (fileId) => socketRef.current?.emit('file:delete', { fileId }),
       activateFile: (fileId) => setActiveFile(fileId),
 
-      sendChat: (body) => socketRef.current?.emit('chat:send', { body }),
+      sendChat: (body) => {
+        const text = String(body || '').trim();
+        if (!text) return;
+        if (socketRef.current) {
+          socketRef.current.emit('chat:send', { body: text });
+          return;
+        }
+        // No engine: the message is its own delivery, sent to everyone on the
+        // room channel and appended locally.
+        const message = {
+          id: `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          name: displayName,
+          role,
+          body: text,
+          at: new Date().toISOString(),
+        };
+        signalingRef.current?.emit('sparkpad:chat', message);
+        setChat((prev) => [...prev, message].slice(-300));
+      },
       sendTyping: () => socketRef.current?.emit('chat:typing', {}),
 
       drawStroke: (stroke) => socketRef.current?.emit('whiteboard:stroke', { stroke }),
@@ -615,7 +702,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       getContent,
       getFileId: () => fileIdRef.current,
     }),
-    [presence, getContent, setActiveFile],
+    [presence, getContent, setActiveFile, displayName, role],
   );
 
   return {

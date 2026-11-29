@@ -18,8 +18,11 @@
 // tell which transport they were given. That is deliberate: one code path for
 // dev, Docker and Vercel.
 //
-// Security: the channel is `room:<CODE>` and RLS is not involved because
-// Realtime broadcast is not a table. What protects the room is the code itself
+// Security: the channel is `sparkpad:room:<CODE>`. Broadcast *is* authorised
+// through the `realtime.messages` table, so this transport only works when
+// migration 0004 has run — an unconfigured project silently drops every
+// presence and broadcast message while still reporting SUBSCRIBED. What
+// protects the room is the code itself
 // plus the fact that nothing sensitive is broadcast — SDP bodies and ICE
 // candidates contain IP addresses, which is why the room must be shared
 // privately and the code is 7 unambiguous characters. Do not broadcast chat or
@@ -27,6 +30,25 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 const CHANNEL_PREFIX = 'sparkpad:room:';
+
+/**
+ * Events this transport relays. `webrtc:*` is the call; `sparkpad:*` is the
+ * editor collaboration that a Next-only deployment would otherwise lose.
+ */
+const RELAYED_EVENTS = new Set([
+  'webrtc:offer',
+  'webrtc:answer',
+  'webrtc:ice',
+  'webrtc:renegotiate',
+  'webrtc:hangup',
+  'webrtc:state',
+  'webrtc:latency',
+  'sparkpad:patch',
+  'sparkpad:snapshot',
+  'sparkpad:file',
+  'sparkpad:cursor',
+  'sparkpad:chat',
+]);
 /** Coalescing window for ICE candidates; one message instead of many. */
 const ICE_BATCH_MS = 120;
 
@@ -95,8 +117,8 @@ export class RealtimeSignaling {
    */
   emit(event, payload = {}) {
     if (!this._channel || this.closed) return;
-    if (!event.startsWith('webrtc:')) {
-      // Only signalling is relayed here. Anything else belongs to the engine.
+    if (!RELAYED_EVENTS.has(event) && !event.startsWith('sparkpad:')) {
+      // Room state the engine owns (OT ops, timer, rubric) never rides here.
       return;
     }
     // Realtime allows ~10 messages/second per channel and trickle ICE blows
@@ -161,7 +183,7 @@ export class RealtimeSignaling {
     this._channel = channel;
 
     // Remote signalling.
-    for (const event of ['webrtc:offer', 'webrtc:answer', 'webrtc:ice', 'webrtc:renegotiate', 'webrtc:hangup', 'webrtc:state', 'webrtc:latency']) {
+    for (const event of RELAYED_EVENTS) {
       channel.on('broadcast', { event }, ({ payload }) => {
         if (!payload || payload.from === this.id) return;
         // A targeted message is for us only; untargeted ones are room-wide.

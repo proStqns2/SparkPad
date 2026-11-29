@@ -54,8 +54,24 @@ because there is no shared document server.
 | --- | --- | --- | --- |
 | Video/audio call | yes | **yes** | no |
 | Presence in the room | yes | yes (Realtime) | — |
-| Shared code editing, chat, timer | yes | no (local copy each) | no |
-| Hosted execution | yes | no (browser only) | no |
+| Shared code editing | yes (OT, server doc) | **yes** (peer-to-peer) | no |
+| Chat | yes | yes (Realtime) | no |
+| Shared timer, rubric, hosted execution | yes | no (local each) | no |
+
+Without an engine, the editor is not merely local: `apps/web/src/lib/peerCollab.js`
+merges concurrent edits on the two browsers, using Lamport-stamped lines and a
+three-way merge. Independent edits both survive, and when two people rewrite the
+same line the newer one wins and the other is kept as an extra line rather than
+dropped. It is not a full CRDT — two keystrokes landing on the same line at the
+same instant can lose one — which is why the engine remains the topology for a
+document that matters.
+
+**Realtime must be authorised.** Broadcast and presence are checked against
+`realtime.messages`, and on a project where that table has RLS enabled and no
+policies, the channel still reports `SUBSCRIBED` while dropping every message —
+the exact "I joined but nobody appears" symptom. Migration
+`packages/database/migrations/0004_realtime_broadcast_rls.sql` adds the two
+policies for the `sparkpad:room:*` topics. Run it before expecting calls to work.
 
 The transport is chosen at runtime: if the Socket.io engine answers, it wins;
 Supabase Realtime is the fallback. `MeshManager` is transport-agnostic, so both
