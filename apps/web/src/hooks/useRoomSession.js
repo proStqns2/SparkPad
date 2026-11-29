@@ -27,6 +27,8 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
   const signalingRef = useRef(null);
   const collabsRef = useRef(new Map());
   const meshRef = useRef(null);
+  // Synchronous guard for the calls-only fallback; see enterCallsOnly.
+  const callsStartingRef = useRef(false);
   const fileIdRef = useRef(null);
   const currentFileRef = useRef(null);
   const toastRef = useRef(onToast);
@@ -123,10 +125,12 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
   const enterCallsOnly = useCallback(
     async (reason) => {
       // Both the capability probe and socket.io's own failure can land here
-      // within a second of each other. A second transport would publish a
-      // second presence entry — one person, two tiles, two peer connections —
-      // so the first caller owns the fallback.
-      if (signalingRef.current) return;
+      // within a second of each other, and this function awaits a dynamic
+      // import before it can assign the ref — so the guard has to be set
+      // synchronously, before the first await. Two transports would publish
+      // two presence entries: one person, two tiles, two peer connections.
+      if (signalingRef.current || callsStartingRef.current) return;
+      callsStartingRef.current = true;
       enterSandbox(reason);
       setSignalingMode('connecting');
       const { RealtimeSignaling } = await import('@/lib/realtimeSignaling');
@@ -214,6 +218,10 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
 
       const result = await transport.connect();
       if (!result.configured) {
+        // Nothing to fall back to (no Supabase project). Leave the flag clear
+        // so a later attempt — after env is fixed and the page reloaded — can
+        // try again; the mode stays 'unavailable' for the current render.
+        callsStartingRef.current = false;
         setSignalingMode('unavailable');
       }
     },
