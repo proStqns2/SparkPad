@@ -220,3 +220,40 @@ test('editing before a file is known still registers it from the peer', () => {
   assert.equal(collab.getText('f2'), 'from the other side');
   assert.equal(collab.files.get('f2').name, 'notes.md');
 });
+
+test('the receiving side is handed a doc even before it has selected a file', async () => {
+  // The editor drops an incoming doc when it belongs to a *different* file, but
+  // it used to also drop it when no file was selected yet — which is exactly
+  // the state the room is in while the first patch arrives. The peer's typing
+  // then never appeared, and the editor looked dead from the other side.
+  // This test pins the library half of that contract: a patch is delivered with
+  // its fileId attached, so the consumer can decide with both facts in hand.
+  const delivered = [];
+  const a = new PeerCollab({
+    authorId: 'i_1',
+    role: 'interviewer',
+    send: (event, payload) => {
+      if (event === 'sparkpad:patch') setTimeout(() => b.handlePatch(payload), 0);
+    },
+    onRemoteDoc: () => {},
+  });
+  const b = new PeerCollab({
+    authorId: 'c_2',
+    role: 'candidate',
+    send: () => {},
+    onRemoteDoc: (doc, fileId) => delivered.push({ fileId, doc }),
+  });
+  b.registerFile('f1', 'x = 1');
+  a.registerFile('f1', 'x = 1');
+  a.setPeers(['c_2']);
+  b.setPeers(['i_1']);
+
+  a.applyLocal('f1', 'x = 1\ny = 2');
+  await new Promise((resolve) => setTimeout(resolve, 260));
+
+  assert.ok(delivered.length > 0, 'the receiver is told about the change');
+  assert.equal(delivered.at(-1).fileId, 'f1', 'the file id travels with the doc');
+  assert.match(delivered.at(-1).doc, /y = 2/, 'the peer text arrives');
+  a.destroy();
+  b.destroy();
+});

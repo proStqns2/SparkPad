@@ -263,7 +263,12 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
           // Always publish, even for a background file: the editor swaps to it
           // later and must not read a stale snapshot.
           setFiles((prev) => prev.map((file) => (file.id === fileId ? { ...file, content } : file)));
-          if (fileId === fileIdRef.current) {
+          // Publish when it is the file the editor is showing — and also when
+          // the editor has not settled on a file yet, because that is exactly
+          // the moment the first patch arrives. Dropping it there left the
+          // editor showing the template while the peer's text was already in
+          // `files`, which looks like live editing not working at all.
+          if (!fileIdRef.current || fileId === fileIdRef.current) {
             window.dispatchEvent(
               new CustomEvent('sparkpad:remote-doc', { detail: { fileId, doc: content } }),
             );

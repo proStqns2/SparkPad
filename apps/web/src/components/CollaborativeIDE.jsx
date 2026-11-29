@@ -80,7 +80,12 @@ export function CollaborativeIDE({
   useEffect(() => {
     const handleRemote = (event) => {
       const { doc: next, fileId } = event.detail || {};
-      if (fileId && fileId !== activeFileId) return;
+      // `activeFileId` can still be null when the first patch lands (the files
+      // list arrives a tick before the selection settles), and treating that as
+      // a mismatch dropped the peer's entire document — the editor looked dead
+      // while the other side was typing into it. Only ignore a patch that
+      // genuinely belongs to a *different*, known file.
+      if (fileId && activeFileId && fileId !== activeFileId) return;
       setDoc(next ?? '');
     };
     const handlePush = () => {
