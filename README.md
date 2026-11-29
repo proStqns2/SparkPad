@@ -10,11 +10,17 @@ required. Supabase and an AI provider are optional upgrades, and the app stays
 functional without either.
 
 ```
-┌───────────────────────── one origin ─────────────────────────┐
-│  Next.js 14 (App Router, .next-dev)   ⇄  Express + Socket.io │
-│  Monaco · WebRTC · Tailwind            ⇄  OT engine · Judge0 │
-└──────────────────────────────────────────────────────────────┘
+  local / docker-compose                    Vercel
+┌──────────── one origin ────────────┐   ┌──────────────────┐
+│  apps/web (Next 14)   ⇄  apps/api  │   │  apps/web only   │
+│  Monaco · WebRTC       ⇄  OT engine│   │  root = apps/web │
+└────────────────────────────────────┘   └──────────────────┘
 ```
+
+Locally the engine owns the port and proxies Next, so the browser sees one
+origin. On Vercel only `apps/web` is deployed: the room falls back to a
+local-only sandbox unless you also host `apps/api` and point
+`NEXT_PUBLIC_ENGINE_URL` at it.
 
 ---
 
@@ -39,7 +45,7 @@ the browser only ever talks to one origin — no CORS, no cookie/host mismatch,
 and the sandbox preview proxy works unchanged.
 
 ```bash
-npm run build && npm start   # production: engine serves .next directly
+npm run build && npm start   # production: engine serves apps/web/.next
 npm test                     # OT property tests + collaboration protocol
 npm run lint
 ```
@@ -185,50 +191,49 @@ explorer, the AI agent cards and the speech surfaces.
 
 ## Layout
 
+A two-app, two-package npm workspace. Nothing shared is copied; everything is
+imported.
+
 ```
-server/
-  index.js            Express + Socket.io + Next proxy (single origin)
-  config.js           env → config, one place
-  tokens.js           HMAC room tokens (role, owner, expiry)
-  roomStore.js        authoritative room state, files, presence, timer
-  rebase.js           server-side OT integration (single source of truth)
-  executor.js         Judge0 → Piston → local, normalised result shape
-  scaffolds.js        starter solution / test_cases / notes per language
-  ai/
-    provider.js       OpenRouter client: chat, SSE stream, TTS, retries
-    agents.js         agent registry + orchestrator + offline answers
-    prompts.js        every system prompt, versioned
-    analyze.js        static analyser (also the offline mode)
-    persistence.js    agent turns, feedback, transcripts → Supabase
-    routes.js         /api/ai/* + budget + SSE plumbing + WAV wrapper
-shared/
-  ot.mjs              the OT implementation (server + client import this)
-  languages.mjs       13 languages: boilerplate, Monaco id, Judge0/Piston ids
-  problems.mjs        problem bank
-src/
-  app/
-    page.jsx          landing (hero, features, showcase, AI, pricing)
-    dashboard/        create / join / history
-    room/[roomId]/    the workspace
-    speech/           standalone speech workspace
-    auth/callback/    OAuth + PKCE landing
-    globals.css       theme variables, keyframes, glass/hud utilities
-  components/
-    CollaborativeIDE.jsx   editor shell: tabs, palette, terminal, export
-    VideoCallPanel.jsx     mesh, devices, screen share, quality
-    Whiteboard.jsx         vector whiteboard
-    ide/                   CodeEditor, FileExplorer, TerminalPanel, …
-    interview/             ProblemPane, ChatPanel, CountdownTimer, rubric
-    ai/                    AiPanel, SpeechPanel, MarkdownLite
-    room/SplitPane.jsx     resizable panes
-  hooks/                   useRoomSession, useMediaDevices, useMicLevel, useResizable
-  lib/                     api, collabClient, webrtc, ai, speech, motion, formatCode
-supabase/schema.sql        profiles, rooms, files, evaluations, execution_logs,
-                           chat, ai_conversations, agent_feedback,
-                           speech_recordings + RLS + triggers
-scripts/                   dev.mjs, check-env.mjs, test-ot, test-collab,
-                           test-e2e-live, dev-hydrate-check
+apps/
+  web/                        the Next 14 app (deployed to Vercel)
+    src/app/                  page.jsx landing, dashboard/, room/[roomId]/,
+                              speech/, auth/callback/, globals.css
+    src/components/           CollaborativeIDE, VideoCallPanel, Whiteboard,
+                              ide/, interview/, ai/, room/SplitPane
+    src/hooks/                useRoomSession, useMediaDevices, useMicLevel
+    src/lib/                  api, collabClient, webrtc, ai, speech, motion
+    public/icons/             the 11 agent + file PNGs, used as-is
+    next.config.mjs           Monaco bundling, headers, monorepo tracing root
+  api/                        the engine (rendered separately, see infra/)
+    server/index.js           Express + Socket.io + Next proxy (one origin)
+    server/config.js          env → config, one place
+    server/tokens.js          HMAC room tokens (role, owner, expiry)
+    server/roomStore.js       authoritative room state, files, presence, timer
+    server/rebase.js          server-side OT integration (the truth)
+    server/executor.js        Judge0 → Piston → local, one result shape
+    server/scaffolds.js       starter / test_cases / notes per language
+    server/ai/                provider, agents, prompts, analyze, persistence, routes
+    scripts/                  test-ot, test-collab, test-e2e-live, hydrate check
+packages/
+  shared-types/               sparkpad-shared: ot.mjs, languages.mjs, problems.mjs
+  database/                   migrations, seed, typed client, migration runner
+infra/devops/
+  docker-compose.yml          api + web + nginx, health-gated
+  docker/                     web.Dockerfile, api.Dockerfile
+  nginx/                      the reverse proxy in front of both
+  env/.env.example            every variable, grouped and commented
+scripts/
+  dev.mjs                     runs both apps with prefixed logs
+  check-env.mjs               writes .env.local, reports what is missing
+.github/workflows/
+  ci.yml                      shared / api / web / docker
+  deploy-vercel.yml           manual, `vercel build --prebuilt` + deploy
 ```
+
+`packages/shared-types` is imported as `sparkpad-shared` from both apps, so the
+OT implementation the server applies and the one the browser optimistically
+applies are literally the same file. That is what makes convergence testable.
 
 ### Socket protocol
 
@@ -273,14 +278,32 @@ POST /api/ai/feedback | /api/ai/transcript
 
 ## Database
 
-Run `supabase/schema.sql` in the Supabase SQL editor. It creates the eight
-tables above with indexes, an auto-profile trigger on `auth.users`, and RLS
-policies that match the engine's rules:
+```bash
+npm run db:status       # what is applied, what is pending
+npm run db:push         # apply pending migrations, in order
+npm run db:seed         # + deterministic demo rows (local/staging only)
+npm run test:db         # 33 assertions, no database required
+```
+
+Migrations live in `packages/database/migrations/` and are applied in filename
+order; each applied file is recorded in `public.schema_migrations` with a
+SHA-256 of its contents. **Editing a file that already ran is refused** — the
+runner reports drift and stops, because silently re-running half a migration is
+how a schema quietly diverges between staging and production. Add a new
+numbered file.
+
+Without `DATABASE_URL` the runner prints the plan and exits zero, so it is safe
+to call from a container that has no secrets. You can always paste the files
+into the Supabase SQL editor by hand; they are idempotent.
+
+The schema creates eleven tables with indexes, an auto-profile trigger on
+`auth.users`, and RLS policies that match the engine's rules:
 
 - A room's host reads everything, including evaluations.
 - Participants read their own AI turns and transcripts.
 - `room_by_code()` and `my_room_history()` are `security definer` RPCs so
   history works without exposing the rooms table.
+- Both views are `security_invoker`, so a view can never widen access.
 
 The engine writes with the service role (bypassing RLS) and debounces room
 snapshots by 4 s, so a crash loses at most a few seconds of typing.
@@ -290,17 +313,29 @@ snapshots by 4 s, so a crash loses at most a few seconds of typing.
 ## Testing
 
 ```bash
-npm test                    # OT properties + 800 randomised merges
-node scripts/test-e2e-live.mjs   # 15 checks against a running engine:
-                                 # presence, role scoping, OT convergence,
-                                 # chat, whiteboard, timer, problem push,
-                                 # scratchpad privacy, execution
-node scripts/dev-hydrate-check.mjs   # jsdom render check for any URL:
-                                     # URL=http://localhost:3000/room/ABC node …
+npm test                          # OT properties + 800 randomised merges
+npm run test:e2e                  # 15 checks against a running engine
+npm run test:db                   # schema/constant parity, no DB needed
+npm run dev:web / dev:api         # in isolation, if you are chasing one tier
 ```
 
-`dev-hydrate-check` mounts the real page in jsdom and reports hydration errors,
-Monaco loading from the local bundle (not a CDN), and rendered line content.
+Each suite runs against the layout as written, not a fixture:
+
+| Suite | What it actually proves |
+| --- | --- |
+| `test-ot` | 9 categories of randomised op fuzz; a failing case prints the exact op sequence |
+| `test-collab` | 60/60 handshake, 1979/1979 concurrent-edit convergence, 800/800 merge |
+| `test-e2e-live` | presence, role scoping, OT convergence over the wire, chat, whiteboard, timer, problem push, scratchpad privacy, execution |
+| `test:db` | every table/view/function constant exists in the SQL, enums match CHECK constraints, the room-code alphabet/regex/seed agree, views are `security_invoker` |
+
+`apps/api/scripts/dev-hydrate-check.mjs` mounts a real page in jsdom and reports
+hydration errors, whether Monaco loaded from the local bundle (not a CDN), and
+the rendered line content:
+
+```bash
+URL=http://localhost:3000/room/ABC1234 node apps/api/scripts/dev-hydrate-check.mjs
+```
+
 It is how the duplicate-video-panel and `Math.random()` hydration bugs were
 found.
 
