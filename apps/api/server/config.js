@@ -125,7 +125,25 @@ export const config = {
   },
 };
 
-/** ICE servers handed to the browser so both peers agree on STUN/TURN. */
+/**
+ * ICE servers handed to the browser so both peers agree on STUN/TURN.
+ *
+ * Delegates to @sparkpad/ai/rooms so the engine and the Next app produce the
+ * identical list from the same env vars: if they disagreed, a call could get one
+ * configuration at join time and a different one when it refreshed
+ * `/api/ice-servers`, and only some of it would work.
+ *
+ * Loaded lazily rather than at import time for the same reason as every other
+ * `@sparkpad/ai` import — the package reads `process.env` at load and the env
+ * files are parsed above. The promise is cached by `aiModule`, so the dynamic
+ * import costs one module resolution for the whole process.
+ */
+export async function iceServersAsync() {
+  const { clientIceServers } = await aiModule('rooms');
+  return clientIceServers();
+}
+
+/** Synchronous view for routes that already ran their own import. */
 export function iceServers() {
   const stun = list(process.env.NEXT_PUBLIC_STUN_URLS || process.env.STUN_URLS);
   const turnUrl = process.env.NEXT_PUBLIC_TURN_URL || process.env.TURN_URL;
@@ -134,8 +152,9 @@ export function iceServers() {
     servers.push({ urls: url });
   }
   if (turnUrl) {
+    const urls = list(turnUrl);
     servers.push({
-      urls: turnUrl,
+      urls: urls.length === 1 ? urls[0] : urls,
       username: process.env.NEXT_PUBLIC_TURN_USERNAME || process.env.TURN_USERNAME || '',
       credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL || process.env.TURN_CREDENTIAL || '',
     });

@@ -11,7 +11,8 @@
     "test": "npm run test:ot && npm run test:collab",
     "test:ot": "node scripts/test-ot.mjs",
     "test:collab": "node scripts/test-collab.mjs",
-    "test:e2e": "node scripts/test-e2e-live.mjs"
+    "test:e2e": "node scripts/test-e2e-live.mjs",
+    "test:leave": "node scripts/test-leave.mjs"
   },
   "dependencies": {
     "@sparkpad/ai": "*",

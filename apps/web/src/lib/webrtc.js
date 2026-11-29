@@ -15,12 +15,56 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import { clientIceServers } from '@/lib/api';
 
-const ICE_CONFIG = {
+/**
+ * ICE configuration for peer connections, resolved once per page and
+ * refreshable from the server.
+ *
+ * A fresh clone has only STUN, which is enough when both participants can
+ * reach each other and useless when they cannot. Asking `/api/ice-servers`
+ * means a TURN credential added to the deployment takes effect on reload
+ * instead of on redeploy — and it is the only way the browser can *know*
+ * whether a relay exists, which is what turns a dead tile into a diagnosis.
+ */
+let iceConfig = {
   iceServers: clientIceServers(),
   iceCandidatePoolSize: 4,
   bundlePolicy: 'max-bundle',
   rtcpMuxPolicy: 'require',
 };
+
+/** @type {{relay: boolean, source: 'env'|'server'}} */
+let iceDiagnostics = {
+  relay: iceConfig.iceServers.some((server) =>
+    (Array.isArray(server.urls) ? server.urls : [server.urls]).some((url) =>
+      String(url).startsWith('turn'),
+    ),
+  ),
+  source: 'env',
+};
+
+export function getIceDiagnostics() {
+  return { ...iceDiagnostics };
+}
+
+/**
+ * Pull the authoritative ICE list from the deployment. Never throws: a failed
+ * fetch leaves the env-derived list in place, because a call with STUN only is
+ * still better than no call at all.
+ */
+export async function loadIceServers() {
+  try {
+    const res = await fetch('/api/ice-servers', { headers: { accept: 'application/json' } });
+    if (!res.ok) return getIceDiagnostics();
+    const data = await res.json();
+    if (Array.isArray(data?.iceServers) && data.iceServers.length) {
+      iceConfig = { ...iceConfig, iceServers: data.iceServers };
+      iceDiagnostics = { relay: Boolean(data.relay), source: 'server' };
+    }
+  } catch {
+    /* offline or a static export: keep the env list */
+  }
+  return getIceDiagnostics();
+}
 
 const DISCONNECT_GRACE_MS = 6000;
 const MAX_RECONNECT_ATTEMPTS = 6;
@@ -68,11 +112,18 @@ export class PeerSession {
       quality: 'connecting', // connecting | good | fair | poor
       connection: 'new',
       iceState: 'new',
+      // Whether media is flowing through a relay. Reported because it is the
+      // difference between "the call works" and "the call works but every byte
+      // costs TURN bandwidth" — and because a pair that fell back to a relay is
+      // the first sign a network has started blocking direct paths.
+      viaRelay: false,
+      localCandidateType: null,
+      remoteCandidateType: null,
       remoteMic: false,
       remoteCamera: false,
     };
 
-    this.pc = new RTCPeerConnection(ICE_CONFIG);
+    this.pc = new RTCPeerConnection(iceConfig);
     this.#bindPeerEvents();
   }
 
@@ -403,6 +454,25 @@ export class PeerSession {
           this.stats.latencyMs = Math.round(remoteInbound.roundTripTime * 1000);
         } else if (candidatePair?.currentRoundTripTime != null) {
           this.stats.latencyMs = Math.round(candidatePair.currentRoundTripTime * 1000);
+        }
+
+        // Which candidate pair won: `relay` means the media is going through
+        // TURN (correct, but paying for it), `host`/`srflx` means a direct path.
+        try {
+          if (candidatePair) {
+            const local = candidatePair.localCandidateId
+              ? report.get(candidatePair.localCandidateId)
+              : null;
+            const remote = candidatePair.remoteCandidateId
+              ? report.get(candidatePair.remoteCandidateId)
+              : null;
+            this.stats.localCandidateType = local?.candidateType || null;
+            this.stats.remoteCandidateType = remote?.candidateType || null;
+            this.stats.viaRelay =
+              local?.candidateType === 'relay' || remote?.candidateType === 'relay';
+          }
+        } catch {
+          /* an older browser may not expose candidate ids */
         }
 
         this.stats.quality = scoreQuality(this.stats);

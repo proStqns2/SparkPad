@@ -79,9 +79,10 @@ export function tokenFromHeaders(get) {
  * @param {(name:string)=>string|null|undefined} args.getHeader
  * @param {string[]|null} [args.roles]
  * @param {string} [args.roomParam]  room code from the URL, if the route has one
+ * @param {string} [args.bodyToken]  token carried in the payload instead
  */
-export function authorizeToken({ getHeader, roles = null, roomParam = '' }) {
-  const claims = verifyToken(tokenFromHeaders(getHeader));
+export function authorizeToken({ getHeader, roles = null, roomParam = '', bodyToken = '' }) {
+  const claims = verifyToken(tokenFromHeaders(getHeader) || String(bodyToken || '').trim());
   if (!claims) {
     return { error: { status: 401, error: 'unauthorized', message: 'Missing or expired room token.' } };
   }
@@ -95,12 +96,36 @@ export function authorizeToken({ getHeader, roles = null, roomParam = '' }) {
   return { claims };
 }
 
+/**
+ * Does this live participant belong to the holder of `claims`?
+ *
+ * A token is minted before the socket exists, so any request that names a
+ * socket id has to prove it is that socket's owner — otherwise a candidate
+ * could evict anyone by guessing an id. Name, role and user id must all match;
+ * a signed-in host and a guest with the same name are not the same person.
+ */
+export function ownsParticipant(participant, claims) {
+  if (!participant || !claims) return false;
+  return (
+    participant.name === claims.name &&
+    participant.role === claims.role &&
+    (participant.userId || null) === (claims.userId || null)
+  );
+}
+
 /** Express middleware: requires a valid room token, exposes `req.claims`. */
 export function requireToken(options = {}) {
   const { roles = null } = options;
   return (req, res, next) => {
     const roomParam = req.params?.roomCode || req.params?.room || '';
-    const result = authorizeToken({ getHeader: (name) => req.get(name), roles, roomParam });
+    const result = authorizeToken({
+      getHeader: (name) => req.get(name),
+      // `sendBeacon` cannot set headers, so a closing tab presents its token in
+      // the body instead. Same signature check, different channel.
+      bodyToken: req.body?.token,
+      roles,
+      roomParam,
+    });
     if (result.error) return res.status(result.error.status).json(result.error);
     req.claims = result.claims;
     return next();

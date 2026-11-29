@@ -247,9 +247,13 @@ function RoomWorkspace() {
 
   // Calls can be live over Supabase Realtime while the editor stays local.
   const callsLive = room.signalingMode === 'connected';
+  // Three genuinely different situations, and the badge must not describe them
+  // as one: a shared server document (`synced`), a document kept in agreement
+  // between the two browsers over Realtime (`peer`), and a document that is not
+  // leaving this tab at all (`offline`).
   const syncState = room.sandboxMode
     ? callsLive
-      ? 'calls'
+      ? 'peer'
       : 'offline'
     : status === 'connected'
       ? 'synced'
@@ -597,6 +601,7 @@ function RightRail({ tab, onTab, role, room, roomApi, identity, attachStream, on
             onMediaState={(payload) => roomApi.sendMediaState(payload)}
             signalingMode={room.signalingMode}
             iceServers={room.iceServers}
+            relayAvailable={room.relayAvailable}
             onLeave={onLeave}
           />
         ) : null}

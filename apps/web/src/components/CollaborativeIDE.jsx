@@ -295,7 +295,10 @@ export function CollaborativeIDE({
         onOpenPalette={() => setPaletteOpen(true)}
         onRun={run}
         running={running}
-        syncState={sandboxMode ? 'offline' : syncState}
+        // The room owns this decision (see room/[roomId]/page.jsx): without a
+        // server the editor still syncs peer-to-peer, so forcing `offline` here
+        // would tell the user their typing is not reaching anyone while it is.
+        syncState={syncState}
         dirty={dirty}
       />
 

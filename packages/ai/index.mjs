@@ -58,6 +58,7 @@ export {
   capabilities,
   clientIceServers,
   generateCode,
+  iceCapabilities,
   isValidCode,
   mintRoomToken,
   normalizeCode,

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { Server as SocketServer } from 'socket.io';
-import config, { iceServers, aiModule } from './config.js';
+import config, { iceServersAsync, aiModule } from './config.js';
 
 import { execute, activeEngine } from './executor.js';
 import {
@@ -96,7 +96,8 @@ const api = express.Router();
 // its own config module reads process.env at load time and must see the key.
 const { aiRouter } = await aiModule('http');
 const { aiStatus } = await aiModule('provider');
-const { requireToken, verifyToken } = await aiModule('tokens');
+const { requireToken, verifyToken, ownsParticipant } = await aiModule('tokens');
+const { iceCapabilities } = await aiModule('rooms');
 
 // ── Health / capability discovery ───────────────────────────────────────────
 api.get('/capabilities', (req, res) => {
@@ -115,7 +116,42 @@ api.get('/capabilities', (req, res) => {
   });
 });
 
-api.get('/health', (req, res) => {
+// ── ICE configuration ─────────────────────────────────────────────────────
+// Browsers need this before they can negotiate anything. Serving it instead of
+// inlining it in the bundle means TURN credentials can be rotated on the
+// server without a rebuild, and it lets the client report honestly whether a
+// relay exists at all (a call between two mobile carriers fails without one).
+api.get('/ice-servers', async (req, res) => {
+  // One source of truth for the list itself (env parsing lives in the package),
+  // plus the derived relay flag, so both tiers answer identically.
+  const servers = await iceServersAsync();
+  // Same derivation the Next route uses, so the two tiers cannot disagree about
+  // whether this deployment can relay media.
+  const { relay, stunCount, turnCount } = iceCapabilities(servers);
+  res.set('cache-control', 'public, max-age=300');
+  res.json({
+    iceServers: servers,
+    relay,
+    stunCount,
+    turnCount,
+    // A call needs no relay when both peers share a network; it needs one
+    // across carriers. Say which situation the deployment is configured for.
+    note: relay
+      ? 'STUN plus a TURN relay: calls work across different networks.'
+      : 'STUN only: calls connect only when both peers can reach each other directly.',
+  });
+});
+
+// The relay flag on its own, so a browser can say "no relay configured" before
+// it has even asked for camera permission. Cheap enough to poll on a debug
+// panel; the full list above is what a peer connection actually consumes.
+api.get('/health/ice', async (req, res) => {
+  const { relay, stunCount, turnCount } = iceCapabilities(await iceServersAsync());
+  res.set('cache-control', 'no-store');
+  res.json({ ok: true, relay, stunCount, turnCount, checkedAt: Date.now() });
+});
+
+api.get('/health', async (req, res) => {
   res.json({
     ok: true,
     service: 'sparkpad-engine',
@@ -132,7 +168,7 @@ api.get('/health', (req, res) => {
     },
     languages: LANGUAGES.length,
     problems: PROBLEMS.length,
-    iceServers: iceServers(),
+    iceServers: await iceServersAsync(),
     serverTime: Date.now(),
   });
 });
@@ -194,7 +230,7 @@ api.post('/rooms', rateLimit({ key: 'create-room', limit: 12 }), async (req, res
     roomId: room.supabaseRoomId,
     token,
     inviteUrl: `/room/${room.code}?role=candidate`,
-    iceServers: iceServers(),
+    iceServers: await iceServersAsync(),
   });
 });
 
@@ -264,7 +300,7 @@ api.post('/rooms/:roomCode/join', rateLimit({ key: 'join-room', limit: 60 }), as
     },
     role: effectiveRole,
     token,
-    iceServers: iceServers(),
+    iceServers: await iceServersAsync(),
   });
 });
 
@@ -327,6 +363,26 @@ api.post('/rooms/:roomCode/end', requireToken({ roles: ['interviewer'] }), (req,
   room.touch();
   io?.to(room.code).emit('room:ended', { endedAt: room.endedAt, by: req.claims.name });
   return res.json({ ok: true, room: room.summary() });
+});
+
+// Best-effort departure used by `pagehide` via sendBeacon. A tab that closes
+// does not get to run cleanup code, so without this the other peer waits for
+// the socket timeout before the tile disappears.
+api.post('/rooms/:roomCode/leave', requireToken({ roles: ['interviewer', 'candidate'] }), (req, res) => {
+  const room = registry.get(req.claims.room);
+  if (!room) return res.json({ ok: true, alreadyGone: true });
+  // The token was minted before the socket existed, so the beacon carries the
+  // id. Only accept an id whose participant matches the token's holder —
+  // otherwise any candidate could evict anyone by guessing.
+  const socketId = req.body?.socketId;
+  const ownsIt = ownsParticipant(socketId ? room.participants.get(socketId) : null, req.claims);
+
+  if (ownsIt) {
+    room.leave(socketId);
+    io?.to(room.code).emit('presence:left', { socketId, name: req.claims.name });
+    return res.json({ ok: true, left: true });
+  }
+  return res.json({ ok: true, left: false });
 });
 
 api.post('/rooms/:roomCode/lock', requireToken({ roles: ['interviewer'] }), (req, res) => {

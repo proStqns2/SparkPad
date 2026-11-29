@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { SOCKET_URL, api, clientIceServers } from '@/lib/api';
 import { CollabClient } from '@/lib/collabClient';
-import { MeshManager } from '@/lib/webrtc';
+import { MeshManager, loadIceServers } from '@/lib/webrtc';
 import { getSandboxFallback } from '@/lib/sandboxRoom';
 import { PeerCollab, makeAuthorId } from '@/lib/peerCollab';
 
@@ -63,6 +63,8 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
   const [latency, setLatency] = useState({ rtt: null, quality: 'unknown' });
   const [mySocketId, setMySocketId] = useState(null);
   const [iceServers, setIceServers] = useState(clientIceServers());
+  // Whether the deployment can relay media, learned from /api/ice-servers.
+  const [relayAvailable, setRelayAvailable] = useState(null);
 
   const pushToast = useCallback((kind, title, description) => {
     toastRef.current?.({ kind, title, description });
@@ -314,6 +316,43 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     if (!roomCode || !token) return undefined;
 
     let disposed = false;
+
+    // A closed tab never sends a polite goodbye, so the other side waits for
+    // the socket's own timeout and the Realtime presence TTL. Announcing the
+    // exit on pagehide removes the peer immediately; `sendBeacon` keeps the
+    // request alive while the page is being torn down.
+    const announceExit = () => {
+      // Only the Socket.io tier has a server-side participant list to clean up.
+      // A Realtime channel untracks itself when the page goes away, and posting
+      // a beacon there would just be a request nobody needs.
+      if (!socketRef.current) return;
+      const socketId = socketRef.current.id;
+      if (!socketId) return;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
+          // `sendBeacon` cannot set an Authorization header, so the token rides
+          // in the body — the server accepts either channel. A `Blob` (rather
+          // than a string) is what keeps the browser from sending it as
+          // `text/plain`, which would leave the body unparsed and the request
+          // unauthorized: exactly the case this is meant to fix.
+          navigator.sendBeacon(
+            `${SOCKET_URL}/api/rooms/${roomCode}/leave`,
+            new Blob([JSON.stringify({ socketId, token })], { type: 'application/json' }),
+          );
+        }
+      } catch {
+        /* best effort: the presence TTL is the safety net */
+      }
+    };
+    window.addEventListener('pagehide', announceExit);
+
+    // Resolve STUN/TURN before the first peer connection is built: a connection
+    // created with the wrong server list would have to be torn down and rebuilt
+    // to pick up a relay added mid-session.
+    loadIceServers().then((diagnostics) => {
+      if (disposed) return;
+      setRelayAvailable(diagnostics.relay);
+    });
 
     // Ask the deployment what it can signal with before opening a socket. A
     // Next-only build answers `signaling: 'supabase'`, and waiting a minute for
@@ -611,6 +650,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
 
     return () => {
       disposed = true;
+      window.removeEventListener('pagehide', announceExit);
       clearInterval(probe);
       meshRef.current?.destroy();
       peerCollabRef.current?.destroy();
@@ -727,6 +767,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     latency,
     mySocketId,
     iceServers,
+    relayAvailable,
     api: apiSurface,
     collabs: collabsRef,
     getContent,

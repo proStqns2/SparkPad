@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { signToken, verifyToken, tokenFromHeaders, authorizeToken } from '../src/tokens.js';
+import { signToken, verifyToken, tokenFromHeaders, authorizeToken, ownsParticipant } from '../src/tokens.js';
 import { analyzeCode } from '../src/analyze.js';
 import { AGENTS, AGENT_LIST, runAgent, runAgentStream } from '../src/agents.js';
 import { aiStatus, isConfigured } from '../src/provider.js';
@@ -329,4 +329,93 @@ test('the capabilities contract stays internally consistent', () => {
   // A Next-only deployment with no engine must still be able to answer for
   // itself: rooms are signed tokens, so that flag is always true.
   assert.equal(caps.rooms, true);
+});
+
+test('ICE configuration is honest about relay availability', async () => {
+  const { clientIceServers, iceCapabilities } = await import('../src/rooms.js');
+
+  const original = {
+    turn: process.env.TURN_URL,
+    pubTurn: process.env.NEXT_PUBLIC_TURN_URL,
+    stun: process.env.NEXT_PUBLIC_STUN_URLS,
+  };
+  try {
+    // No TURN anywhere: STUN defaults, and the deployment says so.
+    delete process.env.TURN_URL;
+    delete process.env.NEXT_PUBLIC_TURN_URL;
+    delete process.env.NEXT_PUBLIC_STUN_URLS;
+    const bare = clientIceServers();
+    assert.ok(bare.length >= 1, 'there is always at least one STUN server');
+    assert.equal(iceCapabilities(bare).relay, false);
+    assert.deepEqual(
+      bare.map((s) => s.urls),
+      ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'],
+      'the two public STUN servers from the spec',
+    );
+
+    // Server-only names work too, so credentials can stay out of the bundle.
+    process.env.TURN_URL = 'turn:relay.example.com:3478';
+    process.env.TURN_USERNAME = 'u';
+    process.env.TURN_CREDENTIAL = 'p';
+    const withTurn = clientIceServers();
+    const caps = iceCapabilities(withTurn);
+    assert.equal(caps.relay, true, 'a turn: URL means the deployment can relay');
+    assert.equal(caps.turnCount, 1);
+    const turn = withTurn.find((s) => String(s.urls).startsWith('turn'));
+    assert.equal(turn.username, 'u');
+    assert.equal(turn.credential, 'p');
+
+    // Several URLs collapse into one credentials entry (one relay, two ports).
+    process.env.TURN_URL = 'turn:relay.example.com:443?transport=tcp,turn:relay.example.com:3478';
+    const multi = clientIceServers().find((s) => String(s.urls).startsWith('turn') || Array.isArray(s.urls));
+    assert.ok(Array.isArray(multi.urls), 'both transports are advertised');
+    assert.equal(multi.urls.length, 2);
+  } finally {
+    for (const [key, value] of [
+      ['TURN_URL', original.turn],
+      ['NEXT_PUBLIC_TURN_URL', original.pubTurn],
+      ['NEXT_PUBLIC_STUN_URLS', original.stun],
+      ['TURN_USERNAME', undefined],
+      ['TURN_CREDENTIAL', undefined],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('a closing tab can authenticate with a body token, and only its own socket', async () => {
+  // `navigator.sendBeacon` cannot set headers. This is the shape it actually
+  // sends: a JSON body carrying both the token and the socket that is going
+  // away. A header-less request is otherwise a 401 and the peer waits out the
+  // presence TTL — the bug this contract exists to prevent.
+  const token = signToken({ room: 'ABC234', role: 'candidate', name: 'Candidate', userId: 'u-1' });
+  const claims = { room: 'ABC234', role: 'candidate', name: 'Candidate', userId: 'u-1' };
+
+  const beacon = authorizeToken({ getHeader: () => null, bodyToken: token, roomParam: 'ABC234' });
+  assert.equal(beacon.error, undefined, 'a body token is accepted when no header is present');
+  assert.equal(beacon.claims.name, 'Candidate');
+
+  // A header still wins, so an ordinary fetch behaves exactly as before.
+  const viaHeader = authorizeToken({
+    getHeader: (name) => (name === 'authorization' ? `Bearer ${token}` : null),
+    bodyToken: 'forged.token',
+  });
+  assert.equal(viaHeader.claims.role, 'candidate');
+
+  assert.equal(authorizeToken({ getHeader: () => null, bodyToken: 'abc.def' }).error.status, 401);
+  assert.equal(authorizeToken({ getHeader: () => null }).error.status, 401);
+
+  // Ownership: name + role + user id all have to match, so knowing a socket id
+  // is not enough to evict its owner.
+  const socket = { name: 'Candidate', role: 'candidate', userId: 'u-1' };
+  assert.equal(ownsParticipant(socket, claims), true);
+  assert.equal(ownsParticipant(socket, { ...claims, userId: 'u-2' }), false, 'same name, different account');
+  assert.equal(ownsParticipant({ ...socket, role: 'interviewer' }, claims), false);
+  assert.equal(ownsParticipant({ ...socket, name: 'Someone else' }, claims), false);
+  assert.equal(ownsParticipant(null, claims), false);
+  assert.equal(ownsParticipant(socket, null), false);
+  // A guest has no user id; two guests with the same display name are not equal
+  // to a signed-in account that happens to share it.
+  assert.equal(ownsParticipant({ ...socket, userId: null }, claims), false);
 });

@@ -80,20 +80,45 @@ export function mintRoomToken({ code, role, userId = null, name = 'Interviewer',
 
 /** ICE servers for the browser. Same contract as the engine's /api/rooms reply. */
 export function clientIceServers() {
-  const stun = String(process.env.NEXT_PUBLIC_STUN_URLS || 'stun:stun.l.google.com:19302')
+  const stun = String(process.env.NEXT_PUBLIC_STUN_URLS || process.env.STUN_URLS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  const servers = stun.map((url) => ({ urls: url }));
-  const turnUrl = process.env.NEXT_PUBLIC_TURN_URL;
+  const servers = (stun.length ? stun : ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302']).map(
+    (url) => ({ urls: url }),
+  );
+
+  // A TURN relay is the only thing that makes a call work between two peers
+  // whose NATs refuse a direct path — two mobile carriers, most corporate
+  // networks. Accept the browser-exposed name first so a deployment can move
+  // to server-only names later without breaking the client.
+  const turnUrl = process.env.NEXT_PUBLIC_TURN_URL || process.env.TURN_URL;
   if (turnUrl) {
+    const urls = String(turnUrl)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     servers.push({
-      urls: turnUrl,
-      username: process.env.NEXT_PUBLIC_TURN_USERNAME || '',
-      credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL || '',
+      urls: urls.length === 1 ? urls[0] : urls,
+      username: process.env.NEXT_PUBLIC_TURN_USERNAME || process.env.TURN_USERNAME || '',
+      credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL || process.env.TURN_CREDENTIAL || '',
     });
   }
   return servers;
+}
+
+/** Does this deployment have a relay, or only STUN? Drives the UI warning. */
+export function iceCapabilities(servers = clientIceServers()) {
+  const relay = servers.some((server) =>
+    (Array.isArray(server.urls) ? server.urls : [server.urls]).some((url) =>
+      String(url).startsWith('turn'),
+    ),
+  );
+  return {
+    relay,
+    stunCount: servers.filter((server) => !String(server.urls).startsWith('turn')).length,
+    turnCount: servers.filter((server) => String(server.urls).startsWith('turn')).length,
+  };
 }
 
 /**
@@ -127,4 +152,4 @@ export function capabilities() {
   };
 }
 
-export default { ALPHABET, generateCode, normalizeCode, isValidCode, roomSummary, mintRoomToken, clientIceServers, capabilities };
+export default { ALPHABET, generateCode, normalizeCode, isValidCode, roomSummary, mintRoomToken, clientIceServers, iceCapabilities, capabilities };

@@ -76,6 +76,7 @@ export function VideoCallPanel({
   onMediaState,
   signalingMode = 'off',
   iceServers = [],
+  relayAvailable = null,
   onLeave,
   onRequestTile,
   compact = false,
@@ -327,13 +328,16 @@ export function VideoCallPanel({
   // Without a relay, ICE can only succeed when the two networks can reach each
   // other directly. Say so instead of letting the user guess.
   const hasTurn = useMemo(() => {
+    // The server's answer is authoritative (it may have a TURN credential the
+    // bundle cannot see); fall back to inspecting what we were handed.
+    if (typeof relayAvailable === 'boolean') return relayAvailable;
     const servers = iceServers || [];
     return servers.some((server) =>
       (Array.isArray(server.urls) ? server.urls : [server.urls]).some(
         (url) => typeof url === 'string' && url.startsWith('turn'),
       ),
     );
-  }, [iceServers]);
+  }, [iceServers, relayAvailable]);
 
   // A peer we can see but cannot reach: negotiation stalled or ICE never
   // completed. Almost always a missing TURN relay across two networks.
@@ -451,7 +455,10 @@ export function VideoCallPanel({
                 <Loader2 className="h-4 w-4 animate-spin text-muted" />
                 <p className="text-[10.5px] font-medium text-ink">Waiting for the other side to join</p>
                 <p className="text-[9.5px] text-muted">Audio starts automatically once they arrive.</p>
-                {!hasTurn ? (
+                {/* Only claim the connection is relay-less once the server has
+                    actually said so. Before `/api/ice-servers` answers,
+                    `relayAvailable` is null and warning would be a guess. */}
+                {relayAvailable === false ? (
                   <p className="mt-1 max-w-[220px] text-[9px] leading-relaxed text-muted/80">
                     No TURN relay is configured, so this only connects on networks that allow a direct
                     path (different Wi-Fi, not two mobile carriers).
@@ -467,8 +474,10 @@ export function VideoCallPanel({
                   <span className="font-semibold">
                     {unreachable.length === 1 ? 'The other side is here' : 'Others are here'}
                   </span>{' '}
-                  but the media path failed. They joined, so signalling works — the networks could not
-                  reach each other directly, which needs a TURN relay. Retrying automatically.
+                  but the media path failed. They joined, so signalling works —{' '}
+                  {relayAvailable === false
+                    ? 'and this deployment has no TURN relay, so two networks that cannot reach each other directly will not connect.'
+                    : 'the two networks could not reach each other directly. Retrying automatically.'}
                 </p>
               </div>
             ) : null}
@@ -779,6 +788,16 @@ function VideoTile({ tile, height, large = false, onExpand }) {
             <span className="flex h-4 items-center gap-0.5 rounded bg-black/55 px-1 font-mono text-[7.5px] text-white/70" title="Peer latency">
               <QualityGlyph className="h-2 w-2" />
               {tile.state.latencyMs}ms
+            </span>
+          ) : null}
+          {/* A relayed path still works; saying so explains why a call on a
+              locked-down network is slower and avoids a mystery. */}
+          {!tile.self && tile.state?.viaRelay ? (
+            <span
+              className="flex h-4 items-center rounded bg-black/55 px-1 font-mono text-[7.5px] text-white/70"
+              title="Media is relayed through TURN (the two networks could not connect directly)"
+            >
+              TURN
             </span>
           ) : null}
         </span>

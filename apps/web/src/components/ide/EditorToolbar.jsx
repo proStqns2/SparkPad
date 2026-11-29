@@ -190,6 +190,10 @@ export function EditorToolbar({
             <>
               <Sparkles className="h-3 w-3 text-success" /> synced
             </>
+          ) : syncState === 'peer' ? (
+            <>
+              <Sparkles className="h-3 w-3 text-success" /> peer sync
+            </>
           ) : syncState === 'pending' ? (
             <>
               <Loader2 className="h-3 w-3 animate-spin text-amber" /> syncing
