@@ -1,0 +1,52 @@
+{
+  "name": "sparkpad",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SparkPad \u2014 a collaborative technical interview & live coding platform with real-time IDE, WebRTC A/V and a premium 'Spark Paid' theme.",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:next": "next dev -p 3001",
+    "dev:engine": "node --watch server/index.js",
+    "build": "NODE_OPTIONS=--max-old-space-size=4096 next build",
+    "start": "node server/index.js",
+    "server": "node server/index.js",
+    "server:dev": "node --watch server/index.js",
+    "lint": "next lint",
+    "setup": "node scripts/check-env.mjs",
+    "test": "node scripts/test-ot.mjs && node scripts/test-collab.mjs",
+    "test:ot": "node scripts/test-ot.mjs",
+    "test:collab": "node scripts/test-collab.mjs"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "^4.6.0",
+    "@supabase/ssr": "^0.5.2",
+    "@supabase/supabase-js": "^2.45.4",
+    "clsx": "^2.1.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1",
+    "jszip": "^3.10.1",
+    "lucide-react": "^0.454.0",
+    "monaco-editor": "^0.52.2",
+    "next": "^14.2.35",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "socket.io": "^4.8.1",
+    "socket.io-client": "^4.8.1",
+    "tailwind-merge": "^2.5.4",
+    "@openrouter/sdk": "^0.2.1"
+  },
+  "devDependencies": {
+    "autoprefixer": "^10.4.20",
+    "eslint": "^8.57.1",
+    "eslint-config-next": "^14.2.35",
+    "monaco-editor-webpack-plugin": "^7.1.1",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.14",
+    "jsdom": "^25.0.1"
+  },
+  "engines": {
+    "node": ">=18.17.0"
+  },
+  "type": "module"
+}
