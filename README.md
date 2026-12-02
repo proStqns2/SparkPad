@@ -5,6 +5,9 @@ in-browser audio/video call, a shared whiteboard, a synced interviewer rubric,
 sandboxed multi-language execution — and a four-agent AI layer with its own
 speech workspace.
 
+**Vercel Preview:** [Open the current branch preview](https://sparkpad-git-arena-46c8b6ad-sparkpad-ryadyazidi040-8146.vercel.app)
+for `arena/46c8b6ad-sparkpad`.
+
 Everything runs from a single `npm run dev`. No Docker, no external services
 required. Supabase and an AI provider are optional upgrades, and the app stays
 functional without either.
