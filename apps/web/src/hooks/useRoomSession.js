@@ -14,6 +14,7 @@ import { CollabClient } from '@/lib/collabClient';
 import { MeshManager, loadIceServers } from '@/lib/webrtc';
 import { getSandboxFallback } from '@/lib/sandboxRoom';
 import { PeerCollab, makeAuthorId } from '@/lib/peerCollab';
+import { PROTOCOL_VERSION } from 'sparkpad-shared/events';
 
 const RECONNECT_HINT = 'Reconnecting to the interview engine…';
 
@@ -381,7 +382,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     const socket = io(SOCKET_URL || window.location.origin, {
       path: '/socket.io',
       transports: ['websocket', 'polling'],
-      auth: { token },
+      auth: { token, protocolVersion: PROTOCOL_VERSION },
       reconnection: true,
       reconnectionAttempts: 12,
       reconnectionDelay: 600,
@@ -389,6 +390,32 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       timeout: 12_000,
     });
     socketRef.current = socket;
+    let protocolMismatch = false;
+
+    socket.on('room:protocol', ({ compatible, negotiatedVersion, serverVersion } = {}) => {
+      if (compatible === false || !negotiatedVersion) {
+        protocolMismatch = true;
+        setStatus('error');
+        pushToast(
+          'error',
+          'Realtime protocol mismatch',
+          `This client cannot safely join server protocol ${serverVersion ?? 'unknown'}. Refresh the app or update the server.`,
+        );
+        socket.disconnect();
+      }
+    });
+    socket.on('connect_error', (error) => {
+      if (error?.message !== 'unsupported_protocol') return;
+      protocolMismatch = true;
+      setStatus('error');
+      const minimum = error?.data?.minSupportedProtocol;
+      pushToast(
+        'error',
+        'Realtime protocol mismatch',
+        minimum ? `The server requires protocol ${minimum} or newer. Refresh the app and try again.` : 'Refresh the app and try again.',
+      );
+      socket.disconnect();
+    });
 
     const applySnapshot = (state) => {
       if (!state) return;
@@ -408,14 +435,14 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
         if (existing) {
           existing.resync(file.content, file.revision ?? 0);
           // Keep the same transport hook but point it at the new file.
-          existing.send = (op, baseRevision) =>
-            socket.emit('code:op', { fileId: file.id, op, baseRevision });
+          existing.send = (op, baseRevision, sid) =>
+            socket.emit('code:op', { fileId: file.id, op, baseRevision, sid });
         } else {
           const collab = new CollabClient({
             initialDoc: file.content,
             revision: file.revision ?? 0,
             clientId: `c_${Math.random().toString(36).slice(2, 8)}`,
-            send: (op, baseRevision) => socket.emit('code:op', { fileId: file.id, op, baseRevision }),
+            send: (op, baseRevision, sid) => socket.emit('code:op', { fileId: file.id, op, baseRevision, sid }),
           });
           collabsRef.current.set(file.id, collab);
         }
@@ -470,6 +497,10 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     });
 
     socket.on('disconnect', (reason) => {
+      if (protocolMismatch) {
+        setStatus('error');
+        return;
+      }
       setStatus(reason === 'io client disconnect' ? 'offline' : 'reconnecting');
       if (reason !== 'io client disconnect') pushToast('warning', 'Connection lost', RECONNECT_HINT);
     });
@@ -480,6 +511,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     );
 
     socket.on('connect_error', (error) => {
+      if (error?.message === 'unsupported_protocol') return;
       const message = error?.message || 'connect_error';
       setStatus('error');
       if (/unauthorized/i.test(message)) {
@@ -503,9 +535,12 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
     });
 
     // ── Collaborative editing ────────────────────────────────────────────────
-    socket.on('code:op', ({ fileId, op, revision }) => {
+    socket.on('code:op', ({ fileId, op, revision, sid }) => {
       const collab = collabsRef.current.get(fileId);
       if (!collab) return;
+      // Socket.IO JSON serializes array entries but drops custom array
+      // properties, so the stable OT tie-break travels alongside the op.
+      if (Array.isArray(op) && typeof sid === 'string') op.sid = sid;
       const before = collab.doc;
       const after = collab.receiveRemote(op, revision);
       if (fileId === fileIdRef.current && after !== before) {
@@ -514,10 +549,10 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       }
     });
 
-    socket.on('code:ack', ({ fileId, revision }) => {
+    socket.on('code:ack', ({ fileId, revision, sid }) => {
       const collab = collabsRef.current.get(fileId);
       if (!collab) return;
-      collab.receiveAck({ revision });
+      collab.receiveAck({ revision, sid });
       if (fileId === fileIdRef.current) currentFileRef.current = collab.doc;
     });
 
@@ -570,7 +605,7 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
           initialDoc: file.content || '',
           revision: file.revision ?? 0,
           clientId: `c_${Math.random().toString(36).slice(2, 8)}`,
-          send: (op, baseRevision) => socket.emit('code:op', { fileId: file.id, op, baseRevision }),
+          send: (op, baseRevision, sid) => socket.emit('code:op', { fileId: file.id, op, baseRevision, sid }),
         });
         collabsRef.current.set(file.id, collab);
         setFiles(list || []);
@@ -606,13 +641,32 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
 
     // ── Interview tools ─────────────────────────────────────────────────────
     socket.on('timer:state', ({ timer: next }) => setTimer(next));
-    socket.on('problem:pushed', ({ problem: next, revision }) => {
+    socket.on('problem:pushed', ({ problem: next, revision, file }) => {
       setProblem(next);
+      if (file) {
+        setFiles((previous) =>
+          previous.map((existing) => (existing.id === file.id ? { ...existing, ...file } : existing)),
+        );
+      }
       if (revision != null) {
-        // The file content arrives via code:op; keep the pane in sync.
-        window.dispatchEvent(new CustomEvent('sparkpad:problem-pushed', { detail: { problem: next } }));
+        // The file content arrives through code:op and the file snapshot carries
+        // the new language/extension metadata for Monaco's model.
+        window.dispatchEvent(new CustomEvent('sparkpad:problem-pushed', { detail: { problem: next, file } }));
       }
       pushToast('info', 'Problem pushed', next?.title);
+    });
+    socket.on('hint:revealed', ({ problemId, index, hint, revealedHintIndices }) => {
+      setProblem((current) => {
+        if (!current || current.id !== problemId) return current;
+        const revealedHints = [...(current.revealedHints || [])];
+        if (!revealedHints.some((entry) => entry.index === index)) revealedHints.push({ index, hint });
+        revealedHints.sort((a, b) => a.index - b.index);
+        return {
+          ...current,
+          revealedHints,
+          revealedHintIndices: revealedHintIndices || revealedHints.map((entry) => entry.index),
+        };
+      });
     });
     socket.on('scratchpad:update', ({ content }) => setScratchpad(content));
     socket.on('evaluation:ack', ({ evaluation: next }) => setEvaluation(next));
@@ -621,6 +675,12 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
       setRoom((prev) => ({ ...prev, status: 'completed' }));
     });
     socket.on('room:locked', ({ locked }) => setRoom((prev) => ({ ...prev, locked })));
+    socket.on('permission:changed', ({ candidateCanEdit }) => {
+      setRoom((prev) => ({ ...prev, candidateCanEdit }));
+    });
+    socket.on('stage:changed', ({ sectionId }) => {
+      setRoom((prev) => ({ ...prev, currentStageId: sectionId }));
+    });
     socket.on('error:action', ({ message }) => pushToast('error', 'Action failed', message));
 
     // ── Execution results broadcast to both panes ───────────────────────────
@@ -726,10 +786,13 @@ export function useRoomSession({ roomCode, token, role, displayName, userId, ini
 
       pushProblem: (problemId, language) =>
         socketRef.current?.emit('problem:push', { problemId, language }),
+      sendHint: (problemId, index) => socketRef.current?.emit('hint:send', { problemId, index }),
       controlTimer: (action, seconds) => socketRef.current?.emit('timer:control', { action, seconds }),
       requestTimer: () => socketRef.current?.emit('timer:request'),
       updateScratchpad: (content) => socketRef.current?.emit('scratchpad:update', { content }),
       updateEvaluation: (patch) => socketRef.current?.emit('evaluation:update', patch),
+      setCandidateCanEdit: (candidateCanEdit) =>
+        socketRef.current?.emit('permission:set', { candidateCanEdit: Boolean(candidateCanEdit) }),
 
       /** WebRTC plumbing. */
       attachLocalStream: (stream) => {

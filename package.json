@@ -22,7 +22,7 @@
     "lint": "npm run lint --workspace @sparkpad/web",
     "setup": "node scripts/check-env.mjs",
     "start": "npm run start --workspace @sparkpad/api",
-    "test": "npm run test:shared && npm run test:ai && npm run test:db && npm run test --workspace @sparkpad/api",
+    "test": "npm run test:shared && npm run test:ai && npm run test:db && npm run test --workspace @sparkpad/api && npm run test:routes --workspace @sparkpad/web",
     "test:collab": "npm run test:collab --workspace @sparkpad/api",
     "test:db": "npm test --workspace @sparkpad/database",
     "test:e2e": "npm run test:e2e --workspace @sparkpad/api",

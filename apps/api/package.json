@@ -8,9 +8,11 @@
   "scripts": {
     "dev": "node --watch server/index.js",
     "start": "node server/index.js",
-    "test": "npm run test:ot && npm run test:collab",
+    "test": "npm run test:ot && npm run test:collab && npm run test:access",
     "test:ot": "node scripts/test-ot.mjs",
     "test:collab": "node scripts/test-collab.mjs",
+    "test:access": "node --test tests/*.test.mjs",
+    "test:security": "node scripts/test-room-security.mjs",
     "test:e2e": "node scripts/test-e2e-live.mjs",
     "test:leave": "node scripts/test-leave.mjs"
   },

@@ -38,6 +38,7 @@ export function EditorToolbar({
   running,
   syncState,
   dirty,
+  readOnly = false,
 }) {
   const [keybindOpen, setKeybindOpen] = useState(false);
   const current = LANGUAGES.find((l) => l.id === language) || LANGUAGES[0];
@@ -49,7 +50,8 @@ export function EditorToolbar({
         <select
           value={language}
           onChange={(e) => onLanguageChange?.(e.target.value)}
-          className="h-7 cursor-pointer appearance-none rounded-md border border-hairline bg-[rgb(var(--bg-elevated)/0.7)] pl-2 pr-6 text-[11px] font-medium text-ink outline-none transition hover:border-[rgb(var(--accent)/0.4)]"
+          disabled={readOnly}
+          className="h-7 cursor-pointer appearance-none rounded-md border border-hairline bg-[rgb(var(--bg-elevated)/0.7)] pl-2 pr-6 text-[11px] font-medium text-ink outline-none transition hover:border-[rgb(var(--accent)/0.4)] disabled:cursor-not-allowed disabled:opacity-50"
           aria-label="Editor language"
         >
           {LANGUAGES.map((option) => (
@@ -176,7 +178,8 @@ export function EditorToolbar({
         <button
           type="button"
           onClick={onFormat}
-          className="rounded p-1 text-muted transition hover:bg-white/5 hover:text-ink"
+          disabled={readOnly}
+          className="rounded p-1 text-muted transition hover:bg-white/5 hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
           aria-label="Format document"
         >
           <Wand2 className="h-3.5 w-3.5" />

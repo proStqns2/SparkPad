@@ -249,15 +249,38 @@ export async function updateRoomStatus(roomId, status) {
 
 // ── Evaluations ─────────────────────────────────────────────────────────────
 
+function evaluationFromRow(row) {
+  if (!row) return null;
+  const updatedAt = row.updated_at ? Date.parse(row.updated_at) : 0;
+  return {
+    technicalScore: row.technical_score ?? 0,
+    communicationScore: row.communication_score ?? 0,
+    problemSolvingScore: row.problem_solving_score ?? 0,
+    codeQualityScore: row.code_quality_score ?? 0,
+    collaborationScore: row.collaboration_score ?? 0,
+    privateNotes: row.private_notes || '',
+    recommendation: row.recommendation || 'pending',
+    rubric: row.rubric && typeof row.rubric === 'object' ? row.rubric : {},
+    signals: Array.isArray(row.signals) ? row.signals : [],
+    summary: row.summary || '',
+    updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+    updatedBy: row.interviewer_id || null,
+  };
+}
+
 export async function upsertEvaluation({
   roomId,
   interviewerId,
   technicalScore,
   communicationScore,
   problemSolvingScore,
+  codeQualityScore = 0,
+  collaborationScore = 0,
   privateNotes,
   recommendation,
   rubric,
+  signals = [],
+  summary = '',
 }) {
   const supabase = getSupabase();
   if (!supabase) return { error: null };
@@ -270,15 +293,19 @@ export async function upsertEvaluation({
         technical_score: technicalScore,
         communication_score: communicationScore,
         problem_solving_score: problemSolvingScore,
+        code_quality_score: codeQualityScore,
+        collaboration_score: collaborationScore,
         private_notes: privateNotes,
         recommendation,
         rubric,
+        signals,
+        summary,
       },
       { onConflict: 'room_id,interviewer_id' },
     )
     .select('*')
     .maybeSingle();
-  return { evaluation: data, error };
+  return { evaluation: evaluationFromRow(data), error };
 }
 
 export async function fetchEvaluation(roomId, interviewerId) {
@@ -290,7 +317,7 @@ export async function fetchEvaluation(roomId, interviewerId) {
     .eq('room_id', roomId)
     .eq('interviewer_id', interviewerId)
     .maybeSingle();
-  return { evaluation: data, error };
+  return { evaluation: evaluationFromRow(data), error };
 }
 
 // ── Execution logs ──────────────────────────────────────────────────────────

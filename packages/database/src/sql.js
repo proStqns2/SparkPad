@@ -48,7 +48,7 @@ export const ENUMS = Object.freeze({
   profileRole: Object.freeze(['interviewer', 'candidate']),
   themePreference: Object.freeze(['obsidian', 'spark']),
   roomStatus: Object.freeze(['active', 'completed']),
-  recommendation: Object.freeze(['pending', 'strong_hire', 'hire', 'no_hire', 'strong_no_hire']),
+  recommendation: Object.freeze(['pending', 'strong_hire', 'hire', 'lean_hire', 'lean_no_hire', 'no_hire', 'strong_no_hire']),
   agent: Object.freeze(['interviewer', 'reviewer', 'coach', 'architect']),
   speechKind: Object.freeze(['dictation', 'narration']),
   chatRole: Object.freeze(['interviewer', 'candidate']),
@@ -69,6 +69,8 @@ export const RUBRIC_DIMENSIONS = Object.freeze([
   'technical_score',
   'communication_score',
   'problem_solving_score',
+  'code_quality_score',
+  'collaboration_score',
 ]);
 
 /** How long browser-side caches may treat a room snapshot as fresh. */

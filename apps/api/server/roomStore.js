@@ -14,6 +14,8 @@ import { createClient } from '@supabase/supabase-js';
 import { diffToOp, opKey } from 'sparkpad-shared/ot';
 import { integrate } from './rebase.js';
 import { LANGUAGE_BY_ID, languageByExtension } from 'sparkpad-shared/languages';
+import { problemDetail } from 'sparkpad-shared/problems-index';
+import { defaultEvaluation, normalizeEvaluation } from 'sparkpad-shared/rubric';
 import config, { aiModule } from './config.js';
 import { NOTES_TEMPLATE, TEST_SCAFFOLDS } from './scaffolds.js';
 
@@ -174,8 +176,17 @@ export class Room {
     this.ownerKey = `host:${code}`;
     this.hostName = hostName || 'Interviewer';
     this.problem = problem;
+    this.revealedHintIndices = new Set();
     this.status = 'active';
     this.locked = false;
+    this.candidateCanEdit = true;
+    this.currentStageId = null;
+    this.sharedNotes = '';
+    this.testCases = [];
+    this.polls = [];
+    this.chatReactions = new Map();
+    this.timeline = [];
+    this.checkpoints = [];
     this.createdAt = now();
     this.updatedAt = now();
     this.startedAt = now();
@@ -192,15 +203,7 @@ export class Room {
     /** interview-mode scratchpad (interviewer only) */
     this.scratchpad = '';
     /** rubric + private notes (interviewer only) */
-    this.evaluation = {
-      technicalScore: 0,
-      communicationScore: 0,
-      problemSolvingScore: 0,
-      privateNotes: '',
-      recommendation: 'pending',
-      rubric: {},
-      updatedAt: now(),
-    };
+    this.evaluation = { ...defaultEvaluation(), updatedAt: now() };
     /** shared timer */
     this.timer = { durationSeconds: 45 * 60, remainingSeconds: 45 * 60, running: false, updatedAt: now() };
     /** chat ring buffer */
@@ -261,8 +264,29 @@ export class Room {
     if (this.activeFileId === id) {
       this.activeFileId = [...this.files.keys()][0];
     }
+    this.files = new Map(
+      [...this.files.values()]
+        .sort((a, b) => a.position - b.position)
+        .map((entry, position) => {
+          entry.position = position;
+          return [entry.id, entry];
+        }),
+    );
     this.touch();
     return true;
+  }
+
+  moveFile(id, position) {
+    const files = [...this.files.values()].sort((a, b) => a.position - b.position);
+    const from = files.findIndex((file) => file.id === id);
+    if (from < 0) return null;
+    const target = Math.max(0, Math.min(files.length - 1, Math.trunc(Number(position) || 0)));
+    const [file] = files.splice(from, 1);
+    files.splice(target, 0, file);
+    files.forEach((entry, index) => { entry.position = index; });
+    this.files = new Map(files.map((entry) => [entry.id, entry]));
+    this.touch();
+    return this.listFiles();
   }
 
   uniqueFileName(name, ignoreId = null) {
@@ -280,19 +304,27 @@ export class Room {
 
   pushProblem(problem, languageId = null) {
     const file = this.activeFile();
-    if (!file) return null;
+    if (!file || !problem) return null;
+    if (this.problem?.id !== problem?.id) this.revealedHintIndices.clear();
     this.problem = problem;
-    if (languageId && LANGUAGE_BY_ID[languageId]) {
-      file.language = languageId;
-      if (!file.name.includes('.')) file.name = `${file.name}${LANGUAGE_BY_ID[languageId].extension}`;
+
+    const targetLanguage = LANGUAGE_BY_ID[languageId] || LANGUAGE_BY_ID[file.language];
+    if (targetLanguage) {
+      file.language = targetLanguage.id;
+      const stem = file.name.replace(/\.[^.]+$/, '') || 'solution';
+      file.name = this.uniqueFileName(`${stem}${targetLanguage.extension}`, file.id);
     }
-    const starter = problem?.boilerplate?.[file.language] ?? problem?.boilerplate?.python ?? '';
-    const content =
-      starter ||
-      `# ${problem?.title || 'Problem'}\n\n${problem?.statement || ''}\n`;
-    file.replace(content, null);
+
+    // Some questions intentionally have fewer language-specific function
+    // stubs. In that case use the selected language's valid starter rather than
+    // silently inserting Python into (for example) a JavaScript file.
+    const starter =
+      problem.boilerplate?.[file.language] ||
+      targetLanguage?.boilerplate ||
+      `${targetLanguage?.comment || '//'} ${problem.title || 'Interview problem'}\n`;
+    const operation = file.replace(starter, null);
     this.touch();
-    return file;
+    return { file, operation };
   }
 
   // ── Presence ──────────────────────────────────────────────────────────────
@@ -465,18 +497,37 @@ export class Room {
 
   // ── Serialisation ─────────────────────────────────────────────────────────
 
+  problemFor(role) {
+    if (!this.problem?.id) return null;
+    const problem = problemDetail(this.problem.id, {
+      includeSolution: role === 'interviewer',
+      revealHidden: role === 'interviewer',
+      revealHints: role === 'interviewer',
+    });
+    if (!problem) return null;
+    const revealedHintIndices = [...this.revealedHintIndices].sort((a, b) => a - b);
+    problem.revealedHintIndices = revealedHintIndices;
+    problem.revealedHints = revealedHintIndices
+      .map((index) => ({ index, hint: this.problem?.hints?.[index] || null }))
+      .filter((entry) => entry.hint);
+    return problem;
+  }
+
   stateFor(role, socketId) {
+    const problem = this.problemFor(role);
     const base = {
       code: this.code,
       title: this.title,
       language: this.language,
       status: this.status,
       locked: this.locked,
+      candidateCanEdit: this.candidateCanEdit,
+      currentStageId: this.currentStageId,
       createdAt: this.createdAt,
       startedAt: this.startedAt,
       endedAt: this.endedAt,
       hostName: this.hostName,
-      problem: this.problem,
+      problem,
       activeFileId: this.activeFileId,
       files: [...this.files.values()]
         .sort((a, b) => a.position - b.position)
@@ -690,8 +741,12 @@ async function persistRoom(room) {
         technical_score: room.evaluation.technicalScore,
         communication_score: room.evaluation.communicationScore,
         problem_solving_score: room.evaluation.problemSolvingScore,
+        code_quality_score: room.evaluation.codeQualityScore,
+        collaboration_score: room.evaluation.collaborationScore,
         private_notes: room.evaluation.privateNotes,
         rubric: room.evaluation.rubric,
+        signals: room.evaluation.signals,
+        summary: room.evaluation.summary,
         recommendation: room.evaluation.recommendation,
       },
       { onConflict: 'room_id,interviewer_id' },
@@ -732,7 +787,27 @@ export async function persistExecution(room, entry) {
   });
 }
 
-/** Load a persisted room (file snapshots) when it is not live in memory. */
+/** Convert the durable SQL row into the shared five-dimension rubric shape. */
+export function evaluationFromPersistedRow(row) {
+  if (!row) return null;
+  const updatedAt = row.updated_at ? Date.parse(row.updated_at) : undefined;
+  return normalizeEvaluation({
+    technicalScore: row.technical_score,
+    communicationScore: row.communication_score,
+    problemSolvingScore: row.problem_solving_score,
+    codeQualityScore: row.code_quality_score,
+    collaborationScore: row.collaboration_score,
+    privateNotes: row.private_notes,
+    rubric: row.rubric,
+    signals: row.signals,
+    summary: row.summary,
+    recommendation: row.recommendation,
+    updatedAt: Number.isFinite(updatedAt) ? updatedAt : undefined,
+    updatedBy: row.interviewer_id || null,
+  });
+}
+
+/** Load a persisted room, including its private rubric for server projection. */
 export async function loadPersistedRoom(code) {
   if (!admin) return null;
   const { data: room, error } = await admin
@@ -741,7 +816,13 @@ export async function loadPersistedRoom(code) {
     .eq('room_code', String(code).toUpperCase())
     .maybeSingle();
   if (error || !room) return null;
-  return room;
+
+  const { data: evaluation } = await admin
+    .from('interview_evaluations')
+    .select('*')
+    .eq('room_id', room.id)
+    .maybeSingle();
+  return { ...room, evaluation: evaluationFromPersistedRow(evaluation) };
 }
 
 export { opKey };

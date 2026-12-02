@@ -28,7 +28,6 @@ import { useToast } from '@/context/ToastContext';
 import { api, storeToken } from '@/lib/api';
 import { fetchRoomHistory, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { LANGUAGES } from 'sparkpad-shared/languages';
-import { PROBLEMS } from 'sparkpad-shared/problems';
 import { copyToClipboard, formatDuration, generateRoomCode, timeAgo } from '@/lib/utils';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -45,6 +44,8 @@ function DashboardInner() {
   const [joining, setJoining] = useState(false);
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [problemBank, setProblemBank] = useState([]);
+  const [problemBankLoading, setProblemBankLoading] = useState(true);
   const [created, setCreated] = useState(null);
   /**
    * What this deployment can actually do. A Vercel deployment is the Next app
@@ -64,6 +65,8 @@ function DashboardInner() {
   const [joinCode, setJoinCode] = useState('');
   const [joinName, setJoinName] = useState(profile?.full_name || '');
   const [search, setSearch] = useState('');
+  const [problemSearch, setProblemSearch] = useState('');
+  const [problemDifficulty, setProblemDifficulty] = useState('all');
 
   const displayName = profile?.full_name || user?.email?.split('@')[0] || 'Interviewer';
 
@@ -104,6 +107,25 @@ function DashboardInner() {
         // An old engine has no /api/capabilities; assume it is a full engine,
         // which is what it is.
         if (!cancelled) setCaps({ realtime: true, collaboration: true, history: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .problems()
+      .then((payload) => {
+        const items = Array.isArray(payload) ? payload : payload?.items;
+        if (!cancelled) setProblemBank(Array.isArray(items) ? items : []);
+      })
+      .catch(() => {
+        if (!cancelled) setProblemBank([]);
+      })
+      .finally(() => {
+        if (!cancelled) setProblemBankLoading(false);
       });
     return () => {
       cancelled = true;
@@ -190,6 +212,16 @@ function DashboardInner() {
         room.language?.toLowerCase().includes(term),
     );
   }, [history, search]);
+
+  const filteredProblems = useMemo(() => {
+    const term = problemSearch.trim().toLowerCase();
+    return problemBank.filter((problem) => {
+      const matchesDifficulty = problemDifficulty === 'all' || problem.difficulty === problemDifficulty;
+      const matchesSearch = !term ||
+        [problem.title, problem.difficulty, ...(problem.tags || [])].join(' ').toLowerCase().includes(term);
+      return matchesDifficulty && matchesSearch;
+    }).slice(0, 8);
+  }, [problemBank, problemSearch, problemDifficulty]);
 
   const difficultyTint = { Easy: 'text-success', Medium: 'text-amber', Hard: 'text-danger' };
 
@@ -324,7 +356,7 @@ function DashboardInner() {
                         onChange={(e) => setForm((f) => ({ ...f, problemId: e.target.value }))}
                       >
                         <option value="">Blank workspace</option>
-                        {PROBLEMS.map((problem) => (
+                        {problemBank.map((problem) => (
                           <option key={problem.id} value={problem.id}>
                             {problem.title} · {problem.difficulty}
                           </option>
@@ -578,10 +610,37 @@ function DashboardInner() {
             <div className="panel p-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Problem bank</h3>
-                <span className="chip-muted">{PROBLEMS.length}</span>
+                <span className="chip-muted">{problemBankLoading ? '…' : problemBank.length}</span>
+              </div>
+              <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
+                <label className="relative block">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                  <input
+                    className="input h-8 py-0 pl-8 text-[10px]"
+                    placeholder="Search title or tag…"
+                    value={problemSearch}
+                    onChange={(event) => setProblemSearch(event.target.value)}
+                    aria-label="Search problems"
+                  />
+                </label>
+                <select
+                  className="input h-8 w-[96px] py-0 text-[10px]"
+                  value={problemDifficulty}
+                  onChange={(event) => setProblemDifficulty(event.target.value)}
+                  aria-label="Filter by difficulty"
+                >
+                  <option value="all">All levels</option>
+                  <option value="Easy">Easy</option>
+                  <option value="Medium">Medium</option>
+                  <option value="Hard">Hard</option>
+                </select>
               </div>
               <div className="mt-3 space-y-1.5">
-                {PROBLEMS.slice(0, 6).map((problem) => (
+                {filteredProblems.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-hairline p-4 text-center text-[10px] text-muted">
+                    No problems match these filters.
+                  </p>
+                ) : filteredProblems.map((problem) => (
                   <button
                     key={problem.id}
                     type="button"

@@ -52,9 +52,9 @@ stops. Add a new numbered file instead.
 | `speech_recordings` | transcripts only — audio is never stored | the author |
 
 Views: `room_overview` (per-room counts for the dashboard) and
-`room_evaluation_summary` (averages only, never the notes). Both use
-`security_invoker = true`, so the *caller's* policies apply — a view is not a
-privilege-escalation hole.
+`room_evaluation_summary` (normalised five-dimension weighted scores only,
+never notes or behavioural signals). Both use `security_invoker = true`, so the
+*caller's* policies apply — a view is not a privilege-escalation hole.
 
 RPCs: `room_by_code(text)`, `my_room_history()`, `search_rooms(text, int)`,
 `prune_old_data(int)` (maintenance only, no client role may execute it).

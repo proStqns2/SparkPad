@@ -2,7 +2,7 @@
 
 // Problem statement with a tiny markdown renderer (headings, lists, code fences,
 // inline code, bold) — no external dependency, XSS-safe by construction.
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, HelpCircle, Lightbulb, Lock, Unlock } from 'lucide-react';
 
 const DIFFICULTY = {
@@ -143,10 +143,18 @@ export function Markdown({ source = '' }) {
   return <div className="space-y-1.5">{blocks}</div>;
 }
 
-export function ProblemPane({ problem, role, onRevealHints, revealedHints = false }) {
+export function ProblemPane({ problem, role }) {
   const [openHints, setOpenHints] = useState(false);
   const isInterviewer = role === 'interviewer';
-  const hintsVisible = isInterviewer || revealedHints;
+  const hintItems = useMemo(() => {
+    if (isInterviewer) return (problem?.hints || []).map((hint, index) => ({ index, hint }));
+    return problem?.revealedHints || [];
+  }, [isInterviewer, problem]);
+  const hintCount = Number(problem?.hintCount ?? problem?.hints?.length ?? 0);
+
+  useEffect(() => {
+    setOpenHints(false);
+  }, [problem?.id]);
 
   if (!problem) {
     return (
@@ -193,31 +201,37 @@ export function ProblemPane({ problem, role, onRevealHints, revealedHints = fals
         ) : null}
       </div>
 
-      {Array.isArray(problem.hints) && problem.hints.length ? (
+      {hintCount > 0 ? (
         <div className="shrink-0 border-t border-hairline/60">
           <button
             type="button"
-            onClick={() => {
-              setOpenHints((v) => !v);
-              if (!openHints) onRevealHints?.();
-            }}
+            onClick={() => setOpenHints((value) => !value)}
             className="flex w-full items-center justify-between px-3 py-2 text-[10px] font-semibold text-muted transition hover:text-ink"
+            aria-expanded={openHints}
           >
             <span className="inline-flex items-center gap-1.5">
-              {hintsVisible ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-              Hints ({problem.hints.length})
+              {isInterviewer || hintItems.length ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+              {isInterviewer
+                ? `Hints (${hintCount})`
+                : hintItems.length
+                  ? `Hints (${hintItems.length}/${hintCount} revealed)`
+                  : `Hints (${hintCount} available)`}
             </span>
             {openHints ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
           </button>
-          {openHints ? (
+          {openHints ? hintItems.length ? (
             <ul className="space-y-1.5 px-3 pb-2.5">
-              {problem.hints.map((hint, index) => (
+              {hintItems.map(({ index, hint }) => (
                 <li key={index} className="flex gap-1.5 text-[10.5px] leading-relaxed text-muted">
                   <Lightbulb className="mt-0.5 h-3 w-3 shrink-0 text-amber" />
                   {hint}
                 </li>
               ))}
             </ul>
+          ) : (
+            <p className="px-3 pb-2.5 text-[9.5px] leading-relaxed text-muted">
+              No hints have been revealed yet. Ask the interviewer if you need one.
+            </p>
           ) : null}
         </div>
       ) : null}

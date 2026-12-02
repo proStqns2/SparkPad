@@ -26,7 +26,17 @@ import {
 } from './roomStore.js';
 import { LANGUAGE_BY_ID, LANGUAGES } from 'sparkpad-shared/languages';
 import { PROBLEMS, PROBLEM_BY_ID } from 'sparkpad-shared/problems';
+import { PROBLEM_FACETS, problemDetail, problemListItem, problemStats, searchProblems } from 'sparkpad-shared/problems-index';
+import {
+  isInterviewerOnly,
+  MIN_SUPPORTED_PROTOCOL,
+  negotiateProtocol,
+  PROTOCOL_VERSION,
+  validateEvent,
+} from 'sparkpad-shared/events';
+import { applyEvaluationPatch, summarizeEvaluation, weightedScore } from 'sparkpad-shared/rubric';
 import { isValidOp, opLength, transformSelection } from 'sparkpad-shared/ot';
+import { isInterviewerOwner, resolveJoinAccess } from 'sparkpad-shared/room-access';
 
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -98,6 +108,22 @@ const { aiRouter } = await aiModule('http');
 const { aiStatus } = await aiModule('provider');
 const { requireToken, verifyToken, ownsParticipant } = await aiModule('tokens');
 const { iceCapabilities } = await aiModule('rooms');
+
+function requireInterviewerOwner(req, res, next) {
+  if (!isInterviewerOwner(req.claims)) {
+    return res.status(403).json({ error: 'owner_only', message: 'This action is only available to the room owner.' });
+  }
+  return next();
+}
+
+function requireClaimedRoom(req, res, next) {
+  const requestedRoom = String(req.params.roomCode || '').toUpperCase();
+  const claimedRoom = String(req.claims?.room || '').toUpperCase();
+  if (!requestedRoom || requestedRoom !== claimedRoom) {
+    return res.status(403).json({ error: 'room_scope_mismatch', message: 'This token is scoped to a different room.' });
+  }
+  return next();
+}
 
 // ── Health / capability discovery ───────────────────────────────────────────
 api.get('/capabilities', (req, res) => {
@@ -189,25 +215,38 @@ api.get('/languages', (req, res) => {
 });
 
 api.get('/problems', (req, res) => {
-  res.json(
-    PROBLEMS.map(({ id, title, difficulty, tags, estimatedMinutes, statement, hints, starterLanguage, referenceComplexity }) => ({
-      id,
-      title,
-      difficulty,
-      tags,
-      estimatedMinutes,
-      statement,
-      hints,
-      starterLanguage,
-      referenceComplexity,
-    })),
-  );
+  const query = String(req.query.q || req.query.search || '');
+  const tags = String(req.query.tags || '').split(',').map((tag) => tag.trim()).filter(Boolean);
+  const difficulties = String(req.query.difficulty || '').split(',').map((value) => value.trim()).filter(Boolean);
+  const filters = {
+    difficulty: difficulties,
+    tags,
+    company: req.query.company,
+    maxMinutes: req.query.maxMinutes,
+    language: req.query.language,
+    sort: req.query.sort,
+    limit: req.query.limit,
+    offset: req.query.offset,
+  };
+  const result = searchProblems(query, filters);
+  const items = result.items.map(problemListItem);
+  const filtered = query || Object.values(filters).some((value) => value !== undefined && value !== '' && !(Array.isArray(value) && !value.length));
+  if (!filtered) return res.json(items);
+  return res.json({ ...result, items, facets: PROBLEM_FACETS, stats: problemStats() });
+});
+
+// Solutions are never included in the public detail or problem list. An owner
+// token may request one intentionally from the private interviewer tools.
+api.get('/problems/:id/solution', requireToken({ roles: ['interviewer'] }), requireInterviewerOwner, (req, res) => {
+  const detail = problemDetail(req.params.id, { includeSolution: true, revealHidden: true, revealHints: true });
+  if (!detail?.solution) return res.status(404).json({ error: 'solution_not_found' });
+  return res.json({ id: detail.id, solution: detail.solution, solutionLanguages: detail.solutionLanguages });
 });
 
 api.get('/problems/:id', (req, res) => {
-  const problem = PROBLEM_BY_ID[req.params.id];
-  if (!problem) return res.status(404).json({ error: 'not_found' });
-  return res.json(problem);
+  const detail = problemDetail(req.params.id, { includeSolution: false, revealHidden: false });
+  if (!detail) return res.status(404).json({ error: 'not_found' });
+  return res.json(detail);
 });
 
 // ── Room lifecycle ──────────────────────────────────────────────────────────
@@ -241,6 +280,11 @@ api.post('/rooms', rateLimit({ key: 'create-room', limit: 12 }), async (req, res
 api.post('/rooms/:roomCode/join', rateLimit({ key: 'join-room', limit: 60 }), async (req, res) => {
   const code = String(req.params.roomCode || '').toUpperCase();
   const { role = 'candidate', userId = null, name = 'Guest' } = req.body || {};
+  const authorization = String(req.get('authorization') || '');
+  const presentedToken = authorization.toLowerCase().startsWith('bearer ')
+    ? authorization.slice(7).trim()
+    : String(req.get('x-spark-token') || '').trim();
+  const presentedClaims = verifyToken(presentedToken);
   let room = registry.get(code);
 
   if (!room) {
@@ -255,17 +299,24 @@ api.post('/rooms/:roomCode/join', rateLimit({ key: 'join-room', limit: 60 }), as
         problem: persisted.problem_id ? PROBLEM_BY_ID[persisted.problem_id] : null,
       });
       room.supabaseRoomId = persisted.id;
+      if (persisted.evaluation) room.evaluation = persisted.evaluation;
       if (Array.isArray(persisted.room_files) && persisted.room_files.length) {
         room.files.clear();
-        for (const file of persisted.room_files) {
+        const savedFiles = [...persisted.room_files].sort((a, b) => a.position - b.position);
+        for (const file of savedFiles) {
           const created = room.addFile({
             name: file.name,
             language: file.language,
             content: file.content,
           });
+          room.files.delete(created.id);
           created.id = file.id;
+          created.name = file.name;
+          created.language = file.language;
+          created.content = file.content ?? '';
+          created.position = Number(file.position) || 0;
+          room.files.set(created.id, created);
         }
-        room.files = new Map(room.listFiles().map((f) => [f.id, room.getFile(f.id)]));
         room.activeFileId = room.listFiles()[0]?.id || room.activeFileId;
       }
     }
@@ -278,23 +329,30 @@ api.post('/rooms/:roomCode/join', rateLimit({ key: 'join-room', limit: 60 }), as
     return res.status(423).json({ error: 'room_locked', message: 'The interviewer locked this room.' });
   }
 
-  const isHost = Boolean(room.hostId && userId && room.hostId === userId);
-  // The creator owns the room. If a signed-in user created it, only that user
-  // (or an owner token) may claim the interviewer seat; anonymous rooms keep
-  // their original open behaviour so a lone visitor can still self-host.
-  const claimsInterviewer = isHost || role === 'interviewer';
-  const effectiveRole = claimsInterviewer ? 'interviewer' : 'candidate';
+  const access = resolveJoinAccess({
+    room,
+    requestedRole: role,
+    claims: presentedClaims,
+    requestedUserId: userId,
+  });
+  if (!access.ok) {
+    return res.status(access.status).json({
+      error: access.error,
+      message: 'Only the room owner can join as interviewer. Open the room with its owner link.',
+    });
+  }
+  const effectiveRole = access.role;
   const token = issueToken(room, {
     role: effectiveRole,
-    userId,
+    userId: access.userId,
     name,
-    owner: isHost && effectiveRole === 'interviewer',
+    owner: access.owner,
   });
 
   return res.json({
     room: {
       ...room.summary(),
-      problem: room.problem,
+      problem: room.problemFor(effectiveRole),
       activeFileId: room.activeFileId,
       files: room.listFiles(),
     },
@@ -304,7 +362,7 @@ api.post('/rooms/:roomCode/join', rateLimit({ key: 'join-room', limit: 60 }), as
   });
 });
 
-api.get('/rooms/:roomCode', requireToken(), async (req, res) => {
+api.get('/rooms/:roomCode', requireToken(), requireClaimedRoom, async (req, res) => {
   const room = registry.get(req.claims.room);
   if (!room) return res.status(404).json({ error: 'room_not_found' });
   return res.json({ room: room.summary(), state: room.stateFor(req.claims.role) });
@@ -318,6 +376,9 @@ api.post(
   requireToken({ roles: ['interviewer', 'candidate'] }),
   async (req, res) => {
     const { language, source, stdin = '', roomCode } = req.body || {};
+    if (roomCode && String(roomCode).toUpperCase() !== String(req.claims.room).toUpperCase()) {
+      return res.status(403).json({ error: 'room_scope_mismatch', message: 'This token is scoped to a different room.' });
+    }
     if (typeof source !== 'string' || source.length === 0) {
       return res.status(400).json({ error: 'empty_source', message: 'Nothing to run.' });
     }
@@ -355,7 +416,7 @@ api.post(
 
 // ── Interviewer-only utilities ──────────────────────────────────────────────
 
-api.post('/rooms/:roomCode/end', requireToken({ roles: ['interviewer'] }), (req, res) => {
+api.post('/rooms/:roomCode/end', requireToken({ roles: ['interviewer'] }), requireClaimedRoom, requireInterviewerOwner, (req, res) => {
   const room = registry.get(req.claims.room);
   if (!room) return res.status(404).json({ error: 'room_not_found' });
   room.status = 'completed';
@@ -368,7 +429,7 @@ api.post('/rooms/:roomCode/end', requireToken({ roles: ['interviewer'] }), (req,
 // Best-effort departure used by `pagehide` via sendBeacon. A tab that closes
 // does not get to run cleanup code, so without this the other peer waits for
 // the socket timeout before the tile disappears.
-api.post('/rooms/:roomCode/leave', requireToken({ roles: ['interviewer', 'candidate'] }), (req, res) => {
+api.post('/rooms/:roomCode/leave', requireToken({ roles: ['interviewer', 'candidate'] }), requireClaimedRoom, (req, res) => {
   const room = registry.get(req.claims.room);
   if (!room) return res.json({ ok: true, alreadyGone: true });
   // The token was minted before the socket existed, so the beacon carries the
@@ -385,7 +446,7 @@ api.post('/rooms/:roomCode/leave', requireToken({ roles: ['interviewer', 'candid
   return res.json({ ok: true, left: false });
 });
 
-api.post('/rooms/:roomCode/lock', requireToken({ roles: ['interviewer'] }), (req, res) => {
+api.post('/rooms/:roomCode/lock', requireToken({ roles: ['interviewer'] }), requireClaimedRoom, requireInterviewerOwner, (req, res) => {
   const room = registry.get(req.claims.room);
   if (!room) return res.status(404).json({ error: 'room_not_found' });
   room.locked = Boolean(req.body?.locked);
@@ -464,7 +525,9 @@ const io = new SocketServer(server, {
   transports: ['websocket', 'polling'],
   pingInterval: 20_000,
   pingTimeout: 25_000,
-  maxHttpBufferSize: 1e6,
+  // Keep this aligned with the shared `code:replace` payload limit, with room
+  // for JSON framing and Socket.IO packet metadata.
+  maxHttpBufferSize: Math.max(1_000_000, config.limits.maxRoomBytes + 512_000),
 });
 
 const connectionsByIp = new Map();
@@ -473,6 +536,27 @@ io.use((socket, next) => {
   const raw = socket.handshake.auth?.token || socket.handshake.query?.token;
   const claims = verifyToken(raw);
   if (!claims) return next(new Error('unauthorized'));
+  if (claims.role === 'interviewer' && !isInterviewerOwner(claims)) {
+    return next(new Error('interviewer_owner_required'));
+  }
+
+  // Application-level negotiation is separate from Socket.IO's Engine.IO
+  // transport version. Missing versions are treated as the oldest supported
+  // client so an older, otherwise compatible build can still join.
+  const requestedProtocol = socket.handshake.auth?.protocolVersion
+    ?? socket.handshake.query?.protocolVersion
+    ?? MIN_SUPPORTED_PROTOCOL;
+  const protocolVersion = negotiateProtocol(requestedProtocol);
+  if (protocolVersion == null) {
+    const error = new Error('unsupported_protocol');
+    error.data = {
+      serverVersion: PROTOCOL_VERSION,
+      minSupportedProtocol: MIN_SUPPORTED_PROTOCOL,
+      requestedProtocol,
+    };
+    return next(error);
+  }
+
   const ip = socket.handshake.address || 'unknown';
   const count = connectionsByIp.get(ip) || 0;
   if (count >= config.limits.maxConnectionsPerIp) {
@@ -480,12 +564,39 @@ io.use((socket, next) => {
   }
   socket.data.claims = claims;
   socket.data.ip = ip;
+  socket.data.protocolVersion = protocolVersion;
   return next();
 });
 
 io.on('connection', (socket) => {
   const claims = socket.data.claims;
   const ip = socket.data.ip;
+  socket.data.opSequence = 0;
+
+  socket.emit('room:protocol', {
+    clientVersion: socket.handshake.auth?.protocolVersion
+      ?? socket.handshake.query?.protocolVersion
+      ?? MIN_SUPPORTED_PROTOCOL,
+    serverVersion: PROTOCOL_VERSION,
+    negotiatedVersion: socket.data.protocolVersion,
+    compatible: true,
+  });
+
+  socket.use((packet, next) => {
+    const [event, payload] = packet;
+    const result = validateEvent(event, payload);
+    if (!result.ok) {
+      socket.emit('error:action', { message: result.unknown ? 'Unsupported action.' : 'Invalid action payload.' });
+      return;
+    }
+    if (isInterviewerOnly(event) && claims.role !== 'interviewer') {
+      socket.emit('error:action', { message: 'Interviewer-only action.' });
+      return;
+    }
+    packet[1] = result.value;
+    return next();
+  });
+
   connectionsByIp.set(ip, (connectionsByIp.get(ip) || 0) + 1);
 
   const room = registry.get(claims.room);
@@ -524,11 +635,28 @@ io.on('connection', (socket) => {
       socket.emit('error:action', { message: 'Something went wrong handling that action.' });
     }
   };
+  const mayEdit = (current) => {
+    if (claims.role === 'candidate' && !current.candidateCanEdit) {
+      socket.emit('error:action', { message: 'The interviewer has paused candidate editing.' });
+      return false;
+    }
+    return true;
+  };
 
   // ── Code sync ─────────────────────────────────────────────────────────────
   socket.on(
     'code:op',
-    withRoom((current, { fileId, op, baseRevision }) => {
+    withRoom((current, { fileId, op, baseRevision, sid }) => {
+      if (claims.role === 'candidate' && !current.candidateCanEdit) {
+        const file = current.getFile(fileId);
+        socket.emit('code:resync', {
+          fileId,
+          reason: 'permission-denied',
+          content: file?.content ?? '',
+          revision: file?.revision ?? 0,
+        });
+        return;
+      }
       if (!isValidOp(op)) {
         socket.emit('code:resync', { fileId, reason: 'invalid-op' });
         return;
@@ -538,8 +666,10 @@ io.on('connection', (socket) => {
         socket.emit('code:resync', { fileId, reason: 'unknown-file', files: current.listFiles() });
         return;
       }
+      const operationSid = sid || `server:${socket.id}:${++socket.data.opSequence}`;
       const result = file.receive({
         op,
+        sid: operationSid,
         baseRevision,
         userId: claims.userId,
         name: claims.name,
@@ -569,6 +699,7 @@ io.on('connection', (socket) => {
   socket.on(
     'code:replace',
     withRoom((current, { fileId, content }) => {
+      if (!mayEdit(current)) return;
       if (typeof content !== 'string' || content.length > config.limits.maxRoomBytes) return;
       const file = current.getFile(fileId);
       if (!file) return;
@@ -628,6 +759,7 @@ io.on('connection', (socket) => {
   socket.on(
     'file:create',
     withRoom((current, { name, language, content }) => {
+      if (!mayEdit(current)) return;
       const file = current.addFile({ name, language, content }, claims.userId);
       io.to(current.code).emit('file:created', { file: file.snapshot(), files: current.listFiles(), by: claims.name });
     }),
@@ -636,6 +768,7 @@ io.on('connection', (socket) => {
   socket.on(
     'file:rename',
     withRoom((current, { fileId, name }) => {
+      if (!mayEdit(current)) return;
       const file = current.renameFile(fileId, name);
       if (!file) return;
       io.to(current.code).emit('file:renamed', { file: file.snapshot(), files: current.listFiles() });
@@ -645,12 +778,23 @@ io.on('connection', (socket) => {
   socket.on(
     'file:delete',
     withRoom((current, { fileId }) => {
+      if (!mayEdit(current)) return;
       const ok = current.deleteFile(fileId);
       if (!ok) {
         socket.emit('error:action', { message: 'A room must keep at least one file.' });
         return;
       }
       io.to(current.code).emit('file:deleted', { fileId, files: current.listFiles(), activeFileId: current.activeFileId });
+    }),
+  );
+
+  socket.on(
+    'file:move',
+    withRoom((current, { fileId, position }) => {
+      if (!mayEdit(current)) return;
+      const files = current.moveFile(fileId, position);
+      if (!files) return;
+      io.to(current.code).emit('file:moved', { files, fileId, by: claims.name });
     }),
   );
 
@@ -717,11 +861,18 @@ io.on('connection', (socket) => {
 
   // ── Interviewer-only channels ─────────────────────────────────────────────
   const interviewerOnly = (handler) => (payload) => {
-    if (claims.role !== 'interviewer') {
+    if (!isInterviewerOwner(claims)) {
       socket.emit('error:action', { message: 'Interviewer-only action.' });
       return;
     }
     withRoom(handler)(payload);
+  };
+  const emitToOtherInterviewers = (current, event, payload) => {
+    for (const participant of current.participants.values()) {
+      if (participant.role === 'interviewer' && participant.socketId !== socket.id) {
+        io.to(participant.socketId).emit(event, payload);
+      }
+    }
   };
 
   socket.on(
@@ -730,25 +881,35 @@ io.on('connection', (socket) => {
       if (typeof content !== 'string') return;
       current.scratchpad = content.slice(0, 200_000);
       current.touch();
-      // Only other interviewers receive it — candidates never do.
-      socket.to(current.code).emit('scratchpad:update', { content: current.scratchpad });
+      // A room-wide broadcast would expose this private scratchpad to candidates.
+      const update = { content: current.scratchpad };
+      socket.emit('scratchpad:update', update);
+      emitToOtherInterviewers(current, 'scratchpad:update', update);
     }),
   );
 
   socket.on(
     'evaluation:update',
     interviewerOnly((current, patch) => {
-      const next = { ...current.evaluation };
-      if (typeof patch.technicalScore === 'number') next.technicalScore = Math.max(0, Math.min(10, Math.round(patch.technicalScore)));
-      if (typeof patch.communicationScore === 'number') next.communicationScore = Math.max(0, Math.min(10, Math.round(patch.communicationScore)));
-      if (typeof patch.problemSolvingScore === 'number') next.problemSolvingScore = Math.max(0, Math.min(10, Math.round(patch.problemSolvingScore)));
-      if (typeof patch.privateNotes === 'string') next.privateNotes = patch.privateNotes.slice(0, 20_000);
-      if (typeof patch.recommendation === 'string') next.recommendation = patch.recommendation;
-      if (patch.rubric && typeof patch.rubric === 'object') next.rubric = patch.rubric;
-      next.updatedAt = Date.now();
+      const result = applyEvaluationPatch(current.evaluation, patch);
+      if (!result.ok) {
+        socket.emit('error:action', { message: 'Invalid evaluation update.' });
+        return;
+      }
+      const next = {
+        ...result.evaluation,
+        updatedAt: Date.now(),
+        updatedBy: claims.userId || claims.name,
+      };
       current.evaluation = next;
       current.touch();
-      socket.emit('evaluation:ack', { evaluation: next });
+      const acknowledgement = {
+        evaluation: next,
+        score: weightedScore(next),
+        summary: summarizeEvaluation(next),
+      };
+      socket.emit('evaluation:ack', acknowledgement);
+      emitToOtherInterviewers(current, 'evaluation:ack', acknowledgement);
     }),
   );
 
@@ -757,14 +918,83 @@ io.on('connection', (socket) => {
     interviewerOnly((current, { problemId, language }) => {
       const problem = PROBLEM_BY_ID[problemId];
       if (!problem) return;
-      const file = current.pushProblem(problem, language || null);
-      io.to(current.code).emit('problem:pushed', {
-        problem,
-        file: file?.snapshot() || null,
-        revision: file?.revision ?? null,
+      const pushed = current.pushProblem(problem, language || null);
+      if (!pushed) return;
+      const { file, operation } = pushed;
+      if (operation?.ok && operation.op?.length) {
+        io.to(current.code).emit('code:op', {
+          fileId: file.id,
+          op: operation.op,
+          revision: operation.revision,
+          sid: operation.sid,
+          author: { socketId: socket.id, name: claims.name, role: claims.role },
+        });
+      }
+      const payload = {
+        file: file.snapshot(),
+        revision: file.revision,
+        by: claims.name,
+      };
+      // The problem card is role-projected per socket: interviewers get their
+      // private hints and fixtures, candidates get only the public statement.
+      for (const participant of current.participants.values()) {
+        io.to(participant.socketId).emit('problem:pushed', {
+          ...payload,
+          problem: current.problemFor(participant.role),
+        });
+      }
+      current.addSystemChat(`Problem pushed: ${problem.title}`);
+    }),
+  );
+
+  socket.on(
+    'hint:send',
+    interviewerOnly((current, { problemId, index }) => {
+      if (current.problem?.id !== problemId) {
+        socket.emit('error:action', { message: 'Hints are only available for the active problem.' });
+        return;
+      }
+      const detail = problemDetail(problemId, { revealHints: true });
+      const hint = detail?.hints?.[index];
+      if (typeof hint !== 'string') {
+        socket.emit('error:action', { message: 'That hint does not exist.' });
+        return;
+      }
+      if (current.revealedHintIndices.has(index)) return;
+      current.revealedHintIndices.add(index);
+      current.touch();
+      current.addSystemChat(`${claims.name} revealed hint ${index + 1}.`);
+      io.to(current.code).emit('hint:revealed', {
+        problemId,
+        index,
+        hint,
+        by: claims.name,
+        revealedHintIndices: [...current.revealedHintIndices].sort((a, b) => a - b),
+      });
+    }),
+  );
+
+  socket.on(
+    'stage:set',
+    interviewerOnly((current, { sectionId }) => {
+      current.currentStageId = String(sectionId || '').slice(0, 60) || null;
+      current.touch();
+      io.to(current.code).emit('stage:changed', {
+        sectionId: current.currentStageId,
         by: claims.name,
       });
-      current.addSystemChat(`Problem pushed: ${problem.title}`);
+    }),
+  );
+
+  socket.on(
+    'permission:set',
+    interviewerOnly((current, { candidateCanEdit }) => {
+      current.candidateCanEdit = candidateCanEdit;
+      current.touch();
+      io.to(current.code).emit('permission:changed', {
+        candidateCanEdit,
+        by: claims.name,
+      });
     }),
   );
 
@@ -792,11 +1022,15 @@ io.on('connection', (socket) => {
     const current = registry.get(claims.room);
     if (!current) return;
     const target = payload?.to;
+    if (target && !current.participants.has(target)) {
+      socket.emit('error:action', { message: 'That peer is not in this room.' });
+      return;
+    }
     const envelope = {
+      ...payload,
       from: socket.id,
       fromName: claims.name,
       fromRole: claims.role,
-      ...payload,
       to: target,
     };
     if (target) socket.to(target).emit(event, envelope);
@@ -822,6 +1056,15 @@ io.on('connection', (socket) => {
     current.leave(socket.id);
     io.to(current.code).emit('presence:left', { socketId: socket.id, name: claims.name });
     current.addSystemChat(`${claims.name} left.`);
+  });
+
+  // Some schema entries describe protocol extensions that are not enabled in
+  // every engine build. Never silently drop a valid-but-unimplemented event;
+  // return an explicit error so client/server compatibility is diagnosable.
+  socket.onAny((event) => {
+    if (socket.listeners(event).length === 0) {
+      socket.emit('error:action', { message: `The ${event} action is not supported by this server.` });
+    }
   });
 });
 

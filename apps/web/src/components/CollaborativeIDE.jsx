@@ -192,6 +192,7 @@ export function CollaborativeIDE({
 
   // ── Format ────────────────────────────────────────────────────────────────
   const handleFormat = useCallback(() => {
+    if (readOnly) return;
     const current = getContent?.(activeFileId) ?? doc;
     const formatted = formatCode(current, language, prefs.editorTabSize);
     if (formatted === current) {
@@ -201,7 +202,7 @@ export function CollaborativeIDE({
     setDoc(formatted);
     onEdit?.(formatted, activeFileId);
     toast.success('Formatted', `${languageMeta.label} reindented.`);
-  }, [getContent, activeFileId, doc, language, prefs.editorTabSize, onEdit, toast, languageMeta.label]);
+  }, [getContent, activeFileId, doc, language, prefs.editorTabSize, onEdit, toast, languageMeta.label, readOnly]);
 
   // ── Download ──────────────────────────────────────────────────────────────
   const handleDownload = useCallback(async () => {
@@ -226,10 +227,10 @@ export function CollaborativeIDE({
 
   const handleLanguageChange = useCallback(
     (nextLanguage) => {
-      if (!activeFile) return;
+      if (readOnly || !activeFile) return;
       onChangeLanguage?.(activeFile.id, nextLanguage);
     },
-    [activeFile, onChangeLanguage],
+    [activeFile, onChangeLanguage, readOnly],
   );
 
   const stats = useMemo(() => codeStats(doc), [doc]);
@@ -238,12 +239,9 @@ export function CollaborativeIDE({
   const commands = useMemo(
     () => [
       { id: 'run', label: 'Run code', group: 'Execution', keys: '⌘↵', icon: TerminalSquare, run },
-      {
-        id: 'format',
-        label: 'Format document',
-        group: 'Editor',
-        run: handleFormat,
-      },
+      ...(!readOnly
+        ? [{ id: 'format', label: 'Format document', group: 'Editor', run: handleFormat }]
+        : []),
       { id: 'palette', label: 'Show command palette', group: 'Editor', keys: '⇧⌘P', run: () => setPaletteOpen(true) },
       { id: 'terminal', label: terminalOpen ? 'Hide terminal' : 'Show terminal', group: 'View', run: () => setTerminalOpen((v) => !v) },
       { id: 'explorer', label: explorerOpen ? 'Hide file explorer' : 'Show file explorer', group: 'View', run: () => setExplorerOpen((v) => !v) },
@@ -256,12 +254,14 @@ export function CollaborativeIDE({
       ...(readOnly
         ? []
         : [{ id: 'new-file', label: 'New file', group: 'Files', icon: FileCode2, run: () => onCreateFile?.(`untitled${languageMeta.extension}`, languageMeta.id) }]),
-      ...LANGUAGES.filter((l) => l.id !== language).map((l) => ({
-        id: `lang-${l.id}`,
-        label: `Switch language to ${l.label}`,
-        group: 'Language',
-        run: () => handleLanguageChange(l.id),
-      })),
+      ...(readOnly
+        ? []
+        : LANGUAGES.filter((l) => l.id !== language).map((l) => ({
+            id: `lang-${l.id}`,
+            label: `Switch language to ${l.label}`,
+            group: 'Language',
+            run: () => handleLanguageChange(l.id),
+          }))),
     ],
     [
       run,
@@ -305,6 +305,7 @@ export function CollaborativeIDE({
         // would tell the user their typing is not reaching anyone while it is.
         syncState={syncState}
         dirty={dirty}
+        readOnly={readOnly}
       />
 
       <div className="flex min-h-0 flex-1">

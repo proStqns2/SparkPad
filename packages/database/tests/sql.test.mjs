@@ -88,6 +88,21 @@ test('rubric dimensions all exist as columns', () => {
   }
 });
 
+test('expanded rubric persists all scores, signals and the seven shared verdicts', () => {
+  assert.match(ALL_SQL, /add column if not exists signals jsonb/i);
+  assert.match(ALL_SQL, /add column if not exists summary text/i);
+  for (const verdict of ['lean_hire', 'lean_no_hire']) {
+    assert.ok(ENUMS.recommendation.includes(verdict), `application enum is missing ${verdict}`);
+    assert.match(ALL_SQL, new RegExp(`'${verdict}'`), `database constraint is missing ${verdict}`);
+  }
+  const viewStart = ALL_SQL.lastIndexOf('create or replace view public.room_evaluation_summary');
+  const weightedView = ALL_SQL.slice(viewStart);
+  for (const column of RUBRIC_DIMENSIONS) {
+    assert.match(weightedView, new RegExp(`e\\.${column}`), `evaluation summary ignores ${column}`);
+  }
+  assert.match(weightedView, /security_invoker = true/);
+});
+
 // ── Security invariants ────────────────────────────────────────────────────
 
 test('RLS is enabled on every table that holds user data', () => {

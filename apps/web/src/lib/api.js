@@ -49,7 +49,7 @@ export function clearToken() {
  * @param {string} path   e.g. '/api/rooms'
  * @param {object} [options]
  */
-export async function apiFetch(path, { method = 'GET', body, token, signal, timeoutMs = 30_000 } = {}) {
+export async function apiFetch(path, { method = 'GET', body, token, signal, timeoutMs = 30_000, fallback = false } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const headers = { accept: 'application/json' };
@@ -58,7 +58,8 @@ export async function apiFetch(path, { method = 'GET', body, token, signal, time
   if (authToken) headers.authorization = `Bearer ${authToken}`;
 
   try {
-    const res = await fetch(`${SERVER_URL}${path}`, {
+    const baseUrl = fallback ? '' : SERVER_URL;
+    const res = await fetch(`${baseUrl}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -82,9 +83,9 @@ export async function apiFetch(path, { method = 'GET', body, token, signal, time
   } catch (error) {
     // Only retry when the proxy itself is missing, never when the server gave a
     // real answer: a 400 or a 403 is information, not a wrong host.
-    const proxyMissing = Boolean(SERVER_URL) && !signal && (error.status === 404 || !error.status);
+    const proxyMissing = Boolean(SERVER_URL) && !fallback && !signal && (error.status === 404 || !error.status);
     if (!proxyMissing) throw error;
-    return apiFetch(path, { method, body, token, timeoutMs });
+    return apiFetch(path, { method, body, token, timeoutMs, fallback: true });
   } finally {
     clearTimeout(timer);
   }
@@ -122,7 +123,19 @@ export const api = {
 
   capabilities: () => apiFetch('/api/capabilities'),
 
-  problems: () => apiFetch('/api/problems'),
+  problems: (filters = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters || {})) {
+      if (value === undefined || value === null || value === '') continue;
+      query.set(key, Array.isArray(value) ? value.join(',') : String(value));
+    }
+    const encoded = query.toString();
+    const suffix = encoded ? `?${encoded}` : '';
+    return apiFetch(`/api/problems${suffix}`);
+  },
+  problem: (problemId) => apiFetch(`/api/problems/${encodeURIComponent(problemId)}`),
+  problemSolution: (problemId, opts) =>
+    apiFetch(`/api/problems/${encodeURIComponent(problemId)}/solution`, opts),
   languages: () => apiFetch('/api/languages'),
   verifyToken: () => apiFetch('/api/token/verify'),
 };

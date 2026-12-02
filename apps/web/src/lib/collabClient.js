@@ -27,7 +27,7 @@ export class CollabClient {
    * @param {object} options
    * @param {string} options.initialDoc
    * @param {number} [options.revision]          server revision of initialDoc
-   * @param {(op:any[], baseRevision:number)=>void} options.send   transport hook
+   * @param {(op:any[], baseRevision:number, sid?:string)=>void} options.send   transport hook
    * @param {(doc:string)=>void} [options.onDoc]                   applied-doc hook
    */
   constructor({ initialDoc = '', revision = 0, send, onDoc, clientId }) {
@@ -89,7 +89,7 @@ export class CollabClient {
 
     this.pendingSids.push(op.sid);
     if (wasEmpty) {
-      this.send(op, this.pendingBaseRevision);
+      this.send(op, this.pendingBaseRevision, op.sid);
     }
     this.emit();
     return { doc: this.doc, op };
@@ -170,7 +170,7 @@ export class CollabClient {
     // The promoted head is now part of `serverDoc`, so the new head was authored
     // against exactly that document — send it as-is.
     if (this.pending.length > 0) {
-      this.send(this.pending[0], this.pendingBaseRevision);
+      this.send(this.pending[0], this.pendingBaseRevision, this.pending[0].sid);
     }
     this.emit();
     return this.doc;

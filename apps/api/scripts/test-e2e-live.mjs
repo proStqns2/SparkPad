@@ -2,6 +2,7 @@
 // room, verify presence, OT code sync, chat, whiteboard, timer, problem push
 // and scratchpad privacy.
 import { io } from 'socket.io-client';
+import { PROTOCOL_VERSION } from 'sparkpad-shared/events';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
 
@@ -30,7 +31,12 @@ async function waitFor(predicate, label, timeout = 6000) {
 // autoConnect:false so every listener can be attached *before* the server's
 // initial `room:state` packet is flushed on connect.
 function makeClient(token) {
-  const socket = io(BASE, { auth: { token }, transports: ['websocket'], reconnection: false, autoConnect: false });
+  const socket = io(BASE, {
+    auth: { token, protocolVersion: PROTOCOL_VERSION },
+    transports: ['websocket'],
+    reconnection: false,
+    autoConnect: false,
+  });
   socket.on('room:missing', ({ room }) => console.log(`  · room:missing for ${room}`));
   socket.on('error:action', (e) => console.log('  · error:action', e));
   const connected = new Promise((resolve, reject) => {
@@ -65,13 +71,23 @@ const cand = candClient.socket;
 
 const ivState = [];
 const candState = [];
+const ivProtocol = [];
+const candProtocol = [];
 const candChat = [];
 const ivChat = [];
 const candStrokes = [];
 let pushedProblem = null;
+let interviewerProblem = null;
+let revealedHint = null;
 let timerState = null;
+const ownerPermissionEvents = [];
+const candidatePermissionEvents = [];
+const candidateScratchpadUpdates = [];
+const candidateEvaluationAcks = [];
 let candSawScratchpad = null;
 
+iv.on('room:protocol', (p) => ivProtocol.push(p));
+cand.on('room:protocol', (p) => candProtocol.push(p));
 iv.on('room:state', (p) => ivState.push(p));
 cand.on('room:state', (p) => candState.push(p));
 cand.on('chat:message', (m) => candChat.push(m));
@@ -80,6 +96,16 @@ cand.on('whiteboard:stroke', (s) => candStrokes.push(s));
 cand.on('problem:pushed', (p) => {
   pushedProblem = p;
 });
+iv.on('problem:pushed', (p) => {
+  interviewerProblem = p;
+});
+cand.on('hint:revealed', (payload) => {
+  revealedHint = payload;
+});
+cand.on('scratchpad:update', (payload) => candidateScratchpadUpdates.push(payload));
+cand.on('evaluation:ack', (payload) => candidateEvaluationAcks.push(payload));
+iv.on('permission:changed', (payload) => ownerPermissionEvents.push(payload));
+cand.on('permission:changed', (payload) => candidatePermissionEvents.push(payload));
 iv.on('timer:state', (t) => {
   timerState = t;
 });
@@ -93,6 +119,9 @@ await Promise.all([ivClient.connected, candClient.connected]);
 await waitFor(() => ivState.length && candState.length, 'initial room state');
 const state = candState[0]?.state;
 check('room state delivered to both clients', ivState.length === 1 && candState.length === 1);
+check('both sockets negotiated the shared application protocol',
+  ivProtocol[0]?.negotiatedVersion === PROTOCOL_VERSION && candProtocol[0]?.negotiatedVersion === PROTOCOL_VERSION);
+check('candidate receives the authoritative edit permission state', state?.candidateCanEdit === true);
 check('candidate sees solution + test_cases + notes files', (state?.files || []).length >= 3, JSON.stringify((state?.files || []).map((f) => f.name)));
 check('candidate does NOT receive scratchpad', !('scratchpad' in (state || {})) && !candSawScratchpad);
 check('candidate does NOT receive evaluation', !('evaluation' in (state || {})));
@@ -115,24 +144,29 @@ const { applyOp, makeSid } = await import('sparkpad-shared/ot');
 let candidateDoc = fileBase;
 const acks = [];
 const resyncs = [];
+const remoteSids = [];
 iv.on('code:ack', (ack) => acks.push(ack));
 cand.on('code:resync', (r) => resyncs.push(r));
 cand.on('code:op', (payload) => {
   if (payload?.fileId !== fileId || !payload?.op) return;
+  if (typeof payload.sid === 'string') {
+    payload.op.sid = payload.sid;
+    remoteSids.push(payload.sid);
+  }
   candidateDoc = applyOp(candidateDoc, payload.op);
 });
 
 // interviewer appends a comment at the tail of the document
 const ivInsert = [{ type: 'retain', n: fileBase.length }, { type: 'insert', text: '\n# added by interviewer\n' }];
 ivInsert.sid = makeSid('iv', 1);
-iv.emit('code:op', { fileId, op: ivInsert, baseRevision: 0 });
+iv.emit('code:op', { fileId, op: ivInsert, baseRevision: 0, sid: ivInsert.sid });
 await waitFor(() => acks.length === 1 || resyncs.length, 'interviewer ack');
 
 // candidate inserts at the head, on top of the acked revision
 await wait(120);
 const candInsert = [{ type: 'insert', text: 'from the candidate\n' }, { type: 'retain', n: fileBase.length + ivInsert[1].text.length }];
 candInsert.sid = makeSid('cand', 1);
-cand.emit('code:op', { fileId, op: candInsert, baseRevision: acks[0]?.revision ?? 0 });
+cand.emit('code:op', { fileId, op: candInsert, baseRevision: acks[0]?.revision ?? 0, sid: candInsert.sid });
 // An author never receives its own op back — apply it locally, exactly as
 // CollabClient.applyLocal does, then wait for the server to confirm revision 2.
 candidateDoc = applyOp(candidateDoc, candInsert);
@@ -154,6 +188,37 @@ check(
   candidateDoc === serverDoc ? 'identical' : `mirror=${candidateDoc.length}b server=${serverDoc.length}b`,
 );
 check('engine acknowledges with a monotonic revision', acks[0]?.revision === 1 && acks.every((a) => a.fileId === fileId), `revs=${acks.map((a) => a.revision).join(',')}`);
+check('Socket.IO preserves OT sender ids through ack and broadcast',
+  acks[0]?.sid === ivInsert.sid && remoteSids.includes(ivInsert.sid));
+
+// ── candidate edit permission ───────────────────────────────────────────────
+iv.emit('permission:set', { candidateCanEdit: false });
+await waitFor(
+  () => candidatePermissionEvents.some((event) => event.candidateCanEdit === false),
+  'candidate edit pause broadcast',
+);
+const lockedFile = serverFiles.find((file) => file.id === fileId);
+const blockedOp = [
+  { type: 'retain', n: serverDoc.length },
+  { type: 'insert', text: '\n# should be rejected while paused\n' },
+];
+blockedOp.sid = makeSid('blocked', 1);
+cand.emit('code:op', { fileId, op: blockedOp, baseRevision: lockedFile?.revision ?? 0, sid: blockedOp.sid });
+await waitFor(() => resyncs.some((event) => event.reason === 'permission-denied'), 'candidate edit rejection');
+const lockedRoom = await fetch(`${BASE}/api/rooms/${code}`, { headers: { authorization: `Bearer ${ivToken}` } }).then((r) => r.json());
+const lockedRoomFile = (lockedRoom.state?.files || []).find((file) => file.id === fileId);
+check('interviewer can pause candidate editing and server rejects candidate code ops',
+  lockedRoom.state?.candidateCanEdit === false && resyncs.some((event) => event.reason === 'permission-denied'));
+check('rejected candidate code op leaves the canonical document unchanged', lockedRoomFile?.content === serverDoc);
+const lockedFileCount = lockedRoom.state?.files?.length || 0;
+cand.emit('file:create', { name: 'should-not-exist.py', language: 'python' });
+await wait(120);
+const afterBlockedFileCreate = await fetch(`${BASE}/api/rooms/${code}`, { headers: { authorization: `Bearer ${ivToken}` } }).then((r) => r.json());
+check('candidate file mutations are also denied while editing is paused',
+  afterBlockedFileCreate.state?.files?.length === lockedFileCount);
+iv.emit('permission:set', { candidateCanEdit: true });
+await waitFor(() => candidatePermissionEvents.some((event) => event.candidateCanEdit === true), 'candidate edit resume broadcast');
+check('interviewer can resume candidate editing', candidatePermissionEvents.at(-1)?.candidateCanEdit === true);
 
 // ── chat ────────────────────────────────────────────────────────────────────
 iv.emit('chat:send', { body: 'Hello from the interviewer' });
@@ -172,18 +237,51 @@ await waitFor(() => timerState !== null, 'timer state');
 check('timer control broadcasts state', Boolean(timerState?.running ?? timerState?.timer?.running));
 
 // ── problem push + language boilerplate ─────────────────────────────────────
-iv.emit('problem:push', { problemId: 'valid-parentheses', language: 'python' });
-await waitFor(() => pushedProblem !== null, 'problem push');
+iv.emit('problem:push', { problemId: 'longest-substring-without-repeating-characters', language: 'python' });
+await waitFor(() => pushedProblem !== null && interviewerProblem !== null, 'problem push');
 check('problem push reaches candidate', Boolean(pushedProblem?.problem?.title), pushedProblem?.problem?.title);
+await waitFor(() => candidateDoc.includes('def longest_unique'), 'problem starter sync');
+check(
+  'problem push replaces the active collaborative document and preserves language metadata',
+  candidateDoc === pushedProblem?.file?.content && pushedProblem?.file?.language === 'python' && pushedProblem?.file?.name.endsWith('.py'),
+);
+check(
+  'candidate problem payload contains no hint text, solutions or hidden inputs',
+  pushedProblem?.problem?.hints?.length === 0 &&
+    pushedProblem?.problem?.solution === null &&
+    pushedProblem?.problem?.testCases?.filter((tc) => tc.hidden).every((tc) => !('stdin' in tc) && !('expectedStdout' in tc)),
+);
+check('interviewer problem payload retains private hints and reference answer',
+  interviewerProblem?.problem?.hints?.length > 0 && Boolean(interviewerProblem?.problem?.solution?.python));
+iv.emit('hint:send', { problemId: 'longest-substring-without-repeating-characters', index: 0 });
+await waitFor(() => revealedHint !== null, 'revealed hint');
+check('a revealed hint is delivered only on demand',
+  revealedHint?.index === 0 && revealedHint?.hint === interviewerProblem.problem.hints[0]);
 
-// ── scratchpad privacy ──────────────────────────────────────────────────────
+// ── interviewer-only state privacy and same-owner synchronization ──────────
+const iv2Client = makeClient(ivToken);
+const iv2 = iv2Client.socket;
+const iv2State = [];
+const iv2ScratchpadUpdates = [];
+const iv2EvaluationAcks = [];
+iv2.on('room:state', (payload) => iv2State.push(payload));
+iv2.on('scratchpad:update', (payload) => iv2ScratchpadUpdates.push(payload));
+iv2.on('evaluation:ack', (payload) => iv2EvaluationAcks.push(payload));
+iv2.connect();
+await iv2Client.connected;
+await waitFor(() => iv2State.length > 0, 'second owner state');
 iv.emit('scratchpad:update', { content: 'Private: candidate struggled with closures.' });
-await wait(300);
-const candAgain = [];
-cand.on('room:state', (p) => candAgain.push(p));
-const leaked = candAgain.some((p) => JSON.stringify(p).includes('struggled with closures')) ||
-  candSawScratchpad !== null;
-check('scratchpad update never leaks to candidate', !leaked);
+await waitFor(() => iv2ScratchpadUpdates.length > 0, 'private scratchpad sync to owner');
+iv.emit('evaluation:update', { technicalScore: 8, privateNotes: 'Strong evidence; keep private.' });
+await waitFor(() => iv2EvaluationAcks.length > 0, 'private rubric sync to owner');
+await wait(120);
+check('same-room owner sessions receive synchronized private scratchpad and rubric',
+  iv2ScratchpadUpdates[0]?.content === 'Private: candidate struggled with closures.' &&
+    iv2EvaluationAcks[0]?.evaluation?.privateNotes === 'Strong evidence; keep private.');
+check('scratchpad and rubric events never leak to candidates',
+  candidateScratchpadUpdates.length === 0 && candidateEvaluationAcks.length === 0 &&
+    !('scratchpad' in (candState[0]?.state || {})) && !('evaluation' in (candState[0]?.state || {})) &&
+    candSawScratchpad === null);
 
 // ── execution ───────────────────────────────────────────────────────────────
 const exec = await fetch(`${BASE}/api/execute`, {
@@ -195,6 +293,7 @@ check('execution returns stdout', String(exec.stdout).trim() === '10', `engine=$
 check('execution reports timing + memory fields', typeof exec.timeMs === 'number' && exec.memoryKb !== undefined);
 
 iv.disconnect();
+iv2.disconnect();
 cand.disconnect();
 
 const failed = results.filter((r) => !r.ok);

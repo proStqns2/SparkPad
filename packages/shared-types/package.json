@@ -1,8 +1,8 @@
 {
   "name": "sparkpad-shared",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Fire-and-forget-free shared domain layer: operational transformation, language catalogue and interview problem bank. Used by both apps/web (browser) and apps/api (engine).",
+  "description": "Fire-and-forget-free shared domain layer: operational transformation, language catalogue, interview problem bank, validation, rubrics, templates, snippets, test-case judging, complexity and similarity analysis, analytics, i18n and the socket protocol. Used by both apps/web (browser) and apps/api (engine).",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -10,13 +10,24 @@
     "./ot": "./ot.mjs",
     "./languages": "./languages.mjs",
     "./problems": "./problems.mjs",
+    "./problems-index": "./problems-index.mjs",
+    "./problem-solutions": "./problem-solutions.mjs",
+    "./validation": "./validation.mjs",
+    "./rubric": "./rubric.mjs",
+    "./templates": "./templates.mjs",
+    "./snippets": "./snippets.mjs",
+    "./testcases": "./testcases.mjs",
+    "./complexity": "./complexity.mjs",
+    "./plagiarism": "./plagiarism.mjs",
+    "./analytics": "./analytics.mjs",
+    "./i18n": "./i18n.mjs",
+    "./events": "./events.mjs",
+    "./fn": "./fn.mjs",
+    "./*": "./*.mjs",
     "./package.json": "./package.json"
   },
   "files": [
-    "index.mjs",
-    "ot.mjs",
-    "languages.mjs",
-    "problems.mjs"
+    "*.mjs"
   ],
   "scripts": {
     "test": "node --test tests/*.test.mjs"

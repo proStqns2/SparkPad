@@ -207,6 +207,7 @@ function RoomWorkspace() {
 
   const { api: roomApi, presence, files, activeFileId, getContent, status } = room;
   const role = session?.role || requestedRole;
+  const candidateReadOnly = role === 'candidate' && room?.candidateCanEdit === false;
 
   // Boot finished once the socket handshake resolves.
   useEffect(() => {
@@ -296,8 +297,9 @@ function RoomWorkspace() {
       runs: room.runs,
       sandboxMode: room.sandboxMode,
       signalingMode: room.signalingMode,
+      readOnly: candidateReadOnly,
     }),
-    [files, activeFileId, roomApi, handleCursor, room.cursors, room.mySocketId, presence, handleEdit, getContent, handleChangeLanguage, roomCode, session?.token, room.runs, room.sandboxMode, room.signalingMode],
+    [files, activeFileId, roomApi, handleCursor, room.cursors, room.mySocketId, presence, handleEdit, getContent, handleChangeLanguage, roomCode, session?.token, room.runs, room.sandboxMode, room.signalingMode, candidateReadOnly],
   );
 
   // ── Boot states ───────────────────────────────────────────────────────────
@@ -708,6 +710,9 @@ function RightRail({ tab, onTab, role, room, roomApi, identity, attachStream, on
             evaluation={room.evaluation}
             onEvaluationChange={roomApi.updateEvaluation}
             onPushProblem={roomApi.pushProblem}
+            onRevealHint={roomApi.sendHint}
+            candidateCanEdit={room.candidateCanEdit !== false}
+            onCandidateEditChange={roomApi.setCandidateCanEdit}
             language={room.files.find((f) => f.id === room.activeFileId)?.language || room.room?.language || 'python'}
             activeProblem={room.problem}
           />

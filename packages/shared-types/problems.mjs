@@ -4,12 +4,15 @@
 // worked hints, and a canonical starter solution per language.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { EXTRA_PROBLEMS_A } from './problems-extra-a.mjs';
+import { EXTRA_PROBLEMS_B } from './problems-extra-b.mjs';
+
 const sol = {
   python: (body) => `# SparkPad · Problem\n${body}\n`,
   typescript: (body) => `// SparkPad · Problem\n${body}\n`,
 };
 
-export const PROBLEMS = [
+const BASE_PROBLEMS = [
   {
     id: 'valid-parentheses',
     title: 'Valid Parentheses',
@@ -454,6 +457,12 @@ ORDER BY department, salary DESC;
     referenceComplexity: 'Single pass with a window function',
   },
 ];
+
+/**
+ * The full bank: the original curated eight plus the extended set. Consumers
+ * that imported `PROBLEMS` keep working and simply see more problems.
+ */
+export const PROBLEMS = [...BASE_PROBLEMS, ...EXTRA_PROBLEMS_A, ...EXTRA_PROBLEMS_B];
 
 export const PROBLEM_BY_ID = Object.fromEntries(PROBLEMS.map((p) => [p.id, p]));
 
